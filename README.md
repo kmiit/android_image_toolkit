@@ -26,7 +26,7 @@ cargo build --release --locked --no-default-features --features boot,sparse
 | `payload-pack` | `payload pack` | 从 raw 分区生成未签名的全量 payload；包含 `payload` |
 | `erofs` | `unpack`、`pack` | EROFS raw 镜像，保留扩展属性，支持 LZ4HC 打包 |
 | `ext4` | `unpack`、`pack` | ext4 raw 镜像，保留扩展属性和硬链接 |
-| `dtb` | `compile`、`decompile` | DTS/DTSI 与 DTB/DTBO 转换，支持符号、包含文件、排序 |
+| `dtb` | `compile`、`decompile`、`apply` | DTS/DTSI 与 DTB/DTBO 转换，按顺序合并 overlay |
 
 解析和编解码复用 `abootimg-oxide`、`hadris-cpio-raw`、`lp-sparse-rs`、`flate2`、`lz4_flex`、`lzma-rust2` 等 Rust 库。
 
@@ -88,6 +88,7 @@ Sparse 编码默认使用 4096 字节块，raw 输入长度必须为块大小的
 ```sh
 ait dtb compile board.dts board.dtb --symbols -i include/
 ait dtb compile overlay.dts overlay.dtbo --symbols
+ait dtb apply board.dtb board-merged.dtb overlay.dtbo
 ait dtb decompile board.dtb board.decoded.dts --sort
 ```
 

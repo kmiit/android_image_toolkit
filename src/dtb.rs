@@ -1,11 +1,16 @@
 use std::{
     fs,
+    io::{Read, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, ensure};
+use dtoolkit::{
+    fdt::Fdt,
+    model::{DeviceTree, overlay::OverlayApplier},
+};
 
 use crate::files;
 
@@ -44,6 +49,13 @@ enum DeviceTreeCommand {
         #[arg(long)]
         sort: bool,
     },
+    /// Apply one or more overlays to a base DTB in the supplied order
+    Apply {
+        base: PathBuf,
+        output: PathBuf,
+        #[arg(required = true)]
+        overlays: Vec<PathBuf>,
+    },
 }
 
 pub fn run(args: Args) -> Result<()> {
@@ -78,7 +90,37 @@ pub fn run(args: Args) -> Result<()> {
                 command.arg("-s");
             }
         }),
+        DeviceTreeCommand::Apply {
+            base,
+            output,
+            overlays,
+        } => apply(&base, &output, &overlays),
     }
+}
+
+fn apply(base: &Path, output: &Path, overlays: &[PathBuf]) -> Result<()> {
+    let mut bytes = Vec::new();
+    files::open(base)?.read_to_end(&mut bytes)?;
+    let base_tree = Fdt::new(&bytes).with_context(|| format!("parse {}", base.display()))?;
+    let boot_cpu = base_tree.boot_cpuid_phys();
+    let mut tree = DeviceTree::from_fdt(&base_tree);
+    let mut applier = OverlayApplier::new(&mut tree);
+    for overlay in overlays {
+        bytes.clear();
+        files::open(overlay)?.read_to_end(&mut bytes)?;
+        let overlay_tree =
+            Fdt::new(&bytes).with_context(|| format!("parse {}", overlay.display()))?;
+        applier
+            .apply_overlay(&overlay_tree)
+            .with_context(|| format!("apply {}", overlay.display()))?;
+    }
+    let mut result = tree.to_dtb();
+    // The model stores the node tree and reserve map. Keep the base header's boot CPU.
+    result[28..32].copy_from_slice(&boot_cpu.to_be_bytes());
+    files::write(output, |output| {
+        output.write_all(&result)?;
+        Ok(())
+    })
 }
 
 fn execute(

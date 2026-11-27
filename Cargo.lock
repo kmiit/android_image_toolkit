@@ -29,6 +29,7 @@ dependencies = [
  "clap",
  "crc32c",
  "crc32fast",
+ "dtoolkit",
  "flate2",
  "getrandom 0.4.3",
  "hadris-cpio-raw",
@@ -438,6 +439,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
+]
+
+[[package]]
+name = "dtoolkit"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92bf83b2e0ec7e0c267f6fea4f49c1beab10d65f9c04532edcebeb7a4a0cc1d6"
+dependencies = [
+ "indexmap",
+ "thiserror",
+ "twox-hash",
+ "zerocopy",
+ "zerocopy-derive",
 ]
 
 [[package]]
