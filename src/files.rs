@@ -28,6 +28,22 @@ pub fn open(path: &Path) -> Result<File> {
     feature = "sparse"
 ))]
 pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+    write_named(path, |output| operation(output.as_file_mut()))
+}
+
+#[cfg(any(
+    feature = "avb",
+    feature = "boot",
+    feature = "compression",
+    feature = "dtbo",
+    feature = "erofs",
+    feature = "payload-pack",
+    feature = "sparse"
+))]
+pub fn write_named(
+    path: &Path,
+    operation: impl FnOnce(&mut tempfile::NamedTempFile) -> Result<()>,
+) -> Result<()> {
     match path.symlink_metadata() {
         Ok(_) => anyhow::bail!("{} already exists", path.display()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -39,7 +55,7 @@ pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Re
         .unwrap_or(Path::new("."));
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
         .with_context(|| format!("create temporary output in {}", parent.display()))?;
-    operation(temporary.as_file_mut()).with_context(|| format!("write {}", path.display()))?;
+    operation(&mut temporary).with_context(|| format!("write {}", path.display()))?;
     temporary
         .persist_noclobber(path)
         .with_context(|| format!("publish {}", path.display()))?;
@@ -50,6 +66,7 @@ pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Re
     feature = "avb",
     feature = "boot",
     feature = "dtbo",
+    feature = "erofs",
     feature = "payload",
     all(feature = "ramdisk", unix)
 ))]

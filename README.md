@@ -24,6 +24,7 @@ cargo build --release --locked --no-default-features --features boot,sparse
 | `avb` | `info`、`extract`、`strip`、`add-hash-footer` | AVB footer、内嵌或独立 VBMeta、无签名 hash footer 生成 |
 | `payload` | `list`、`extract` | 本地 `payload.bin`、OTA ZIP、HTTP(S)；支持选择分区和增量 OTA |
 | `payload-pack` | `payload pack` | 从 raw 分区生成未签名的全量 payload；包含 `payload` |
+| `erofs` | `unpack`、`pack` | EROFS raw 镜像，保留扩展属性，支持 LZ4HC 打包 |
 
 解析和编解码复用 `abootimg-oxide`、`hadris-cpio-raw`、`lp-sparse-rs`、`flate2`、`lz4_flex`、`lzma-rust2` 等 Rust 库。
 
@@ -93,5 +94,17 @@ ait payload pack custom.bin --partition boot=boot.img --partition vendor_boot=ve
 省略 `--partition` 会提取全部分区。提取时复用 `unpayload` 校验清单提供的 SHA-256。远程服务器需支持 HTTP Range。OTA ZIP 中以 `Stored` 保存的 `payload.bin` 可以按需读取分区数据，压缩条目会先解压到临时文件。
 
 打包输入须为 4096 字节对齐的 raw 分区镜像。输出是包含分区及数据块 SHA-256 的全量 v2 payload，使用未压缩的 `REPLACE` 操作。正式 OTA 还需要设备对应的签名和发布元数据。
+
+## EROFS 文件系统镜像
+
+```sh
+ait erofs unpack system.img system-work
+# 编辑 system-work/root 下的文件，再重新打包
+ait erofs pack system-work system-new.img --lz4hc
+```
+
+`metadata.json` 保存每个路径的所有者、权限、时间戳、设备号及扩展属性。空路径代表根目录。`security.selinux` 按原始字节保存，包括已有的末尾 NUL，无需宿主系统启用 SELinux。带标签的工作目录新增文件后，须为新路径在元数据中填写对应标签。打包会回读镜像并核对每个路径的 SELinux 标签，校验通过后才写出结果。
+
+EROFS 工具接收 raw 镜像。在镜像上使用 Android sparse 格式时，先执行 `sparse to-raw`。文件路径及扩展属性名称须为 UTF-8，EROFS 打包时符号链接目标也须为 UTF-8。
 
 输出文件和解包目录必须使用新路径。用 `ait <工具> --help` 查看参数。

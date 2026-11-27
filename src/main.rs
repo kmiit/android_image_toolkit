@@ -8,15 +8,20 @@ mod boot;
 mod compression;
 #[cfg(feature = "dtbo")]
 mod dtbo;
+#[cfg(all(feature = "erofs", unix))]
+mod erofs;
 #[cfg(any(
     feature = "avb",
     feature = "boot",
     feature = "compression",
     feature = "sparse",
     feature = "dtbo",
+    feature = "erofs",
     feature = "payload"
 ))]
 mod files;
+#[cfg(all(feature = "erofs", unix))]
+mod fs_workspace;
 #[cfg(any(feature = "avb", feature = "boot", feature = "dtbo"))]
 mod image;
 #[cfg(feature = "payload")]
@@ -28,6 +33,8 @@ mod sparse;
 
 #[cfg(all(feature = "ramdisk", not(unix)))]
 compile_error!("The ramdisk feature requires a Unix host for symlinks and file metadata");
+#[cfg(all(feature = "erofs", not(unix)))]
+compile_error!("The erofs feature requires a Unix host for symlinks and file metadata");
 
 #[derive(Parser)]
 #[command(version, about = "Android image tools", arg_required_else_help = true)]
@@ -61,6 +68,9 @@ enum Tool {
     #[cfg(feature = "payload")]
     /// Inspect and extract Android OTA payloads
     Payload(payload::Args),
+    #[cfg(all(feature = "erofs", unix))]
+    /// Unpack and pack EROFS filesystem images
+    Erofs(erofs::Args),
 }
 
 fn main() -> std::process::ExitCode {
@@ -99,5 +109,7 @@ fn run() -> anyhow::Result<()> {
         Tool::Avb(args) => avb::run(args),
         #[cfg(feature = "payload")]
         Tool::Payload(args) => payload::run(args),
+        #[cfg(all(feature = "erofs", unix))]
+        Tool::Erofs(args) => erofs::run(args),
     }
 }
