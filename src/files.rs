@@ -24,6 +24,7 @@ pub fn open(path: &Path) -> Result<File> {
     feature = "boot",
     feature = "compression",
     feature = "dtbo",
+    feature = "payload-pack",
     feature = "sparse"
 ))]
 pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {

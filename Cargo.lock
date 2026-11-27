@@ -33,6 +33,7 @@ dependencies = [
  "lp-sparse-rs",
  "lz4_flex",
  "lzma-rust2",
+ "prost",
  "serde",
  "serde_json",
  "sha1",

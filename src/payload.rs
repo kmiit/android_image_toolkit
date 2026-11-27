@@ -9,6 +9,9 @@ use unpayload::{ExtractOptions, LocalFile, Payload};
 
 use crate::files;
 
+#[cfg(feature = "payload-pack")]
+mod pack;
+
 #[derive(clap::Args)]
 pub struct Args {
     #[command(subcommand)]
@@ -33,10 +36,20 @@ enum Command {
         #[arg(long)]
         threads: Option<NonZeroUsize>,
     },
+    #[cfg(feature = "payload-pack")]
+    /// Build an unsigned full payload from block-aligned raw partition images
+    Pack {
+        output: PathBuf,
+        /// Partition name and image path as NAME=FILE. Repeat for each image.
+        #[arg(short, long, required = true)]
+        partition: Vec<std::ffi::OsString>,
+    },
 }
 
 pub fn run(args: Args) -> Result<()> {
     match args.command {
+        #[cfg(feature = "payload-pack")]
+        Command::Pack { output, partition } => pack::run(&output, &partition),
         Command::List { input } => {
             let payload = open(&input)?;
             for partition in payload.partitions() {

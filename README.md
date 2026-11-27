@@ -23,6 +23,7 @@ cargo build --release --locked --no-default-features --features boot,sparse
 | `dtbo` | `info`、`unpack`、`repack` | Android DTB/DTBO 表 v0–v2，保留条目 ID、版本、自定义字段、压缩标记和载荷 |
 | `avb` | `info`、`extract`、`strip`、`add-hash-footer` | AVB footer、内嵌或独立 VBMeta、无签名 hash footer 生成 |
 | `payload` | `list`、`extract` | 本地 `payload.bin`、OTA ZIP、HTTP(S)；支持选择分区和增量 OTA |
+| `payload-pack` | `payload pack` | 从 raw 分区生成未签名的全量 payload；包含 `payload` |
 
 解析和编解码复用 `abootimg-oxide`、`hadris-cpio-raw`、`lp-sparse-rs`、`flate2`、`lz4_flex`、`lzma-rust2` 等 Rust 库。
 
@@ -86,8 +87,11 @@ ait payload list ota.zip
 ait payload extract payload.bin images --partition boot,init_boot
 ait payload extract 'https://example.com/ota.zip' remote-images --partition vendor_boot
 ait payload extract incremental.zip updated-images --partition system --source-dir old-images
+ait payload pack custom.bin --partition boot=boot.img --partition vendor_boot=vendor_boot.img
 ```
 
 省略 `--partition` 会提取全部分区。提取时复用 `unpayload` 校验清单提供的 SHA-256。远程服务器需支持 HTTP Range。OTA ZIP 中以 `Stored` 保存的 `payload.bin` 可以按需读取分区数据，压缩条目会先解压到临时文件。
+
+打包输入须为 4096 字节对齐的 raw 分区镜像。输出是包含分区及数据块 SHA-256 的全量 v2 payload，使用未压缩的 `REPLACE` 操作。正式 OTA 还需要设备对应的签名和发布元数据。
 
 输出文件和解包目录必须使用新路径。用 `ait <工具> --help` 查看参数。
