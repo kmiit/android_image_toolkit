@@ -19,6 +19,13 @@ pub fn open(path: &Path) -> Result<File> {
     Ok(file)
 }
 
+#[cfg(any(
+    feature = "avb",
+    feature = "boot",
+    feature = "compression",
+    feature = "dtbo",
+    feature = "sparse"
+))]
 pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
     match path.symlink_metadata() {
         Ok(_) => anyhow::bail!("{} already exists", path.display()),
@@ -42,6 +49,7 @@ pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Re
     feature = "avb",
     feature = "boot",
     feature = "dtbo",
+    feature = "payload",
     all(feature = "ramdisk", unix)
 ))]
 pub fn directory(path: &Path, operation: impl FnOnce(&Path) -> Result<()>) -> Result<()> {

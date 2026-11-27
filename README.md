@@ -22,6 +22,7 @@ cargo build --release --locked --no-default-features --features boot,sparse
 | `sparse` | `info`、`to-raw`、`from-raw` | Android sparse v1 与 raw 双向转换、CRC32 校验 |
 | `dtbo` | `info`、`unpack`、`repack` | Android DTB/DTBO 表 v0–v2，保留条目 ID、版本、自定义字段、压缩标记和载荷 |
 | `avb` | `info`、`extract`、`strip`、`add-hash-footer` | AVB footer、内嵌或独立 VBMeta、无签名 hash footer 生成 |
+| `payload` | `list`、`extract` | 本地 `payload.bin`、OTA ZIP、HTTP(S)；支持选择分区和增量 OTA |
 
 解析和编解码复用 `abootimg-oxide`、`hadris-cpio-raw`、`lp-sparse-rs`、`flate2`、`lz4_flex`、`lzma-rust2` 等 Rust 库。
 
@@ -77,5 +78,16 @@ ait dtbo repack dtbo-work dtbo-new.img
 ```
 
 Sparse 编码默认使用 4096 字节块，raw 输入长度必须为块大小的整数倍。DTBO 工作目录中的 `dtbo.N` 是原始条目载荷。如果替换带压缩标记的条目，替换文件须使用相同的压缩格式。
+
+## OTA payload
+
+```sh
+ait payload list ota.zip
+ait payload extract payload.bin images --partition boot,init_boot
+ait payload extract 'https://example.com/ota.zip' remote-images --partition vendor_boot
+ait payload extract incremental.zip updated-images --partition system --source-dir old-images
+```
+
+省略 `--partition` 会提取全部分区。提取时复用 `unpayload` 校验清单提供的 SHA-256。远程服务器需支持 HTTP Range。OTA ZIP 中以 `Stored` 保存的 `payload.bin` 可以按需读取分区数据，压缩条目会先解压到临时文件。
 
 输出文件和解包目录必须使用新路径。用 `ait <工具> --help` 查看参数。

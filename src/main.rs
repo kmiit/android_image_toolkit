@@ -13,11 +13,14 @@ mod dtbo;
     feature = "boot",
     feature = "compression",
     feature = "sparse",
-    feature = "dtbo"
+    feature = "dtbo",
+    feature = "payload"
 ))]
 mod files;
 #[cfg(any(feature = "avb", feature = "boot", feature = "dtbo"))]
 mod image;
+#[cfg(feature = "payload")]
+mod payload;
 #[cfg(all(feature = "ramdisk", unix))]
 mod ramdisk;
 #[cfg(feature = "sparse")]
@@ -55,6 +58,9 @@ enum Tool {
     #[cfg(feature = "avb")]
     /// Inspect, extract, strip, or add Android Verified Boot footers
     Avb(avb::Args),
+    #[cfg(feature = "payload")]
+    /// Inspect and extract Android OTA payloads
+    Payload(payload::Args),
 }
 
 fn main() -> std::process::ExitCode {
@@ -91,5 +97,7 @@ fn run() -> anyhow::Result<()> {
         Tool::Dtbo(args) => dtbo::run(args),
         #[cfg(feature = "avb")]
         Tool::Avb(args) => avb::run(args),
+        #[cfg(feature = "payload")]
+        Tool::Payload(args) => payload::run(args),
     }
 }
