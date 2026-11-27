@@ -86,7 +86,7 @@ pub fn attrs(raw: Vec<(Vec<u8>, Vec<u8>)>) -> Result<BTreeMap<String, Attr>> {
 
 #[derive(Deserialize, Serialize)]
 pub struct Volume {
-    pub block_size: u32,
+    pub block_size: u64,
     pub image_size: u64,
     pub uuid: [u8; 16],
     #[serde(default)]

@@ -6,7 +6,7 @@ rust-version = "1.100"
 description = "A feature-selectable Android image kitchen CLI"
 
 [features]
-default = ["boot", "ramdisk", "sparse", "dtbo", "avb", "payload-pack", "erofs"]
+default = ["boot", "ramdisk", "sparse", "dtbo", "avb", "payload-pack", "erofs", "ext4"]
 avb = ["dep:getrandom", "dep:sha2", "dep:tempfile"]
 boot = ["dep:abootimg-oxide", "dep:sha1", "dep:tempfile"]
 ramdisk = ["compression", "dep:hadris-cpio-raw", "dep:serde", "dep:serde_json"]
@@ -14,6 +14,7 @@ compression = ["dep:flate2", "dep:lz4_flex", "dep:lzma-rust2", "dep:tempfile"]
 sparse = ["dep:crc32fast", "dep:lp-sparse-rs", "dep:tempfile", "dep:zerocopy"]
 dtbo = ["dep:tempfile"]
 erofs = ["dep:crc32c", "dep:rust-fs-erofs", "dep:rust-fs-core", "dep:serde", "dep:serde_json", "dep:tempfile"]
+ext4 = ["dep:rust-fs-ext4", "dep:serde", "dep:serde_json", "dep:tempfile"]
 payload = ["dep:unpayload"]
 payload-pack = ["payload", "dep:prost", "dep:sha2", "dep:tempfile"]
 
@@ -30,8 +31,9 @@ lp-sparse-rs = { version = "0.2", optional = true }
 lz4_flex = { version = "0.14.2", optional = true }
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "encoder", "xz"], optional = true }
 prost = { version = "0.14", optional = true }
-rust-fs-core = { version = "0.4.3", optional = true }
+rust-fs-core = { version = "0.5.1", optional = true }
 rust-fs-erofs = { version = "0.6", optional = true }
+rust-fs-ext4 = { version = "0.8", optional = true }
 serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
 sha1 = { version = "0.11", optional = true }
@@ -39,3 +41,7 @@ sha2 = { version = "0.11", optional = true }
 tempfile = { version = "3", optional = true }
 unpayload = { version = "0.1.2", default-features = false, features = ["http"], optional = true }
 zerocopy = { version = "0.8", optional = true }
+
+[patch.crates-io]
+rust-fs-core = { path = "compat/rust-fs-core-03" }
+rust-fs-core-04 = { package = "rust-fs-core", path = "compat/rust-fs-core-04" }

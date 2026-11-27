@@ -37,6 +37,7 @@ pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Re
     feature = "compression",
     feature = "dtbo",
     feature = "erofs",
+    feature = "ext4",
     feature = "payload-pack",
     feature = "sparse"
 ))]
@@ -67,6 +68,7 @@ pub fn write_named(
     feature = "boot",
     feature = "dtbo",
     feature = "erofs",
+    feature = "ext4",
     feature = "payload",
     all(feature = "ramdisk", unix)
 ))]

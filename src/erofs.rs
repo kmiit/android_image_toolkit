@@ -62,7 +62,7 @@ fn unpack(path: &Path, workspace: &Path) -> Result<()> {
     let image = open(path)?;
     let sb = image.superblock();
     let volume = Volume {
-        block_size: u32::try_from(sb.block_size())?,
+        block_size: sb.block_size(),
         image_size: path.metadata()?.len(),
         uuid: sb.uuid,
         name: sb.volume_name_str().to_owned(),
@@ -117,7 +117,7 @@ fn pack(workspace: &Path, path: &Path, lz4hc: bool) -> Result<()> {
     );
     let compression = lz4hc.then_some(Compression {
         lz4hc_level: 12,
-        max_pcluster_bytes: (32 * 1024).max(block),
+        max_pcluster_bytes: u32::try_from((32 * 1024).max(block))?,
     });
     let options = BuildOptions {
         compression,
@@ -230,7 +230,7 @@ fn make_node(
     })
 }
 
-fn set_volume_name(file: &mut File, block: u32, name: &str) -> Result<()> {
+fn set_volume_name(file: &mut File, block: u64, name: &str) -> Result<()> {
     ensure!(
         name.len() <= offsets::VOLUME_NAME.len() && !name.contains('\0'),
         "invalid EROFS volume name"

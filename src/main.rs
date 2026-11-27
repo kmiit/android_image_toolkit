@@ -10,6 +10,8 @@ mod compression;
 mod dtbo;
 #[cfg(all(feature = "erofs", unix))]
 mod erofs;
+#[cfg(all(feature = "ext4", unix))]
+mod ext4;
 #[cfg(any(
     feature = "avb",
     feature = "boot",
@@ -17,10 +19,11 @@ mod erofs;
     feature = "sparse",
     feature = "dtbo",
     feature = "erofs",
+    feature = "ext4",
     feature = "payload"
 ))]
 mod files;
-#[cfg(all(feature = "erofs", unix))]
+#[cfg(all(any(feature = "ext4", feature = "erofs"), unix))]
 mod fs_workspace;
 #[cfg(any(feature = "avb", feature = "boot", feature = "dtbo"))]
 mod image;
@@ -35,6 +38,8 @@ mod sparse;
 compile_error!("The ramdisk feature requires a Unix host for symlinks and file metadata");
 #[cfg(all(feature = "erofs", not(unix)))]
 compile_error!("The erofs feature requires a Unix host for symlinks and file metadata");
+#[cfg(all(feature = "ext4", not(unix)))]
+compile_error!("The ext4 feature requires a Unix host for symlinks and file metadata");
 
 #[derive(Parser)]
 #[command(version, about = "Android image tools", arg_required_else_help = true)]
@@ -71,6 +76,9 @@ enum Tool {
     #[cfg(all(feature = "erofs", unix))]
     /// Unpack and pack EROFS filesystem images
     Erofs(erofs::Args),
+    #[cfg(all(feature = "ext4", unix))]
+    /// Unpack and pack ext4 filesystem images
+    Ext4(ext4::Args),
 }
 
 fn main() -> std::process::ExitCode {
@@ -111,5 +119,7 @@ fn run() -> anyhow::Result<()> {
         Tool::Payload(args) => payload::run(args),
         #[cfg(all(feature = "erofs", unix))]
         Tool::Erofs(args) => erofs::run(args),
+        #[cfg(all(feature = "ext4", unix))]
+        Tool::Ext4(args) => ext4::run(args),
     }
 }
