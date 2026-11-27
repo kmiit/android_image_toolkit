@@ -38,7 +38,12 @@ pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Re
     Ok(())
 }
 
-#[cfg(any(feature = "boot", feature = "dtbo", all(feature = "ramdisk", unix)))]
+#[cfg(any(
+    feature = "avb",
+    feature = "boot",
+    feature = "dtbo",
+    all(feature = "ramdisk", unix)
+))]
 pub fn directory(path: &Path, operation: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]

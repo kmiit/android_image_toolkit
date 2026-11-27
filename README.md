@@ -21,6 +21,7 @@ cargo build --release --locked --no-default-features --features boot,sparse
 | `compression` | `info`、`compress`、`decompress` | gzip、LZ4 frame、Android legacy LZ4、XZ |
 | `sparse` | `info`、`to-raw`、`from-raw` | Android sparse v1 与 raw 双向转换、CRC32 校验 |
 | `dtbo` | `info`、`unpack`、`repack` | Android DTB/DTBO 表 v0–v2，保留条目 ID、版本、自定义字段、压缩标记和载荷 |
+| `avb` | `info`、`extract`、`strip`、`add-hash-footer` | AVB footer、内嵌或独立 VBMeta、无签名 hash footer 生成 |
 
 解析和编解码复用 `abootimg-oxide`、`hadris-cpio-raw`、`lp-sparse-rs`、`flate2`、`lz4_flex`、`lzma-rust2` 等 Rust 库。
 
@@ -43,7 +44,28 @@ ait boot repack split init_boot-new.img
 
 对于分片的 `vendor_boot` v4，编辑 `vendor_ramdisk_00`、`vendor_ramdisk_01` 等对应分片。重打包会更新分片大小及偏移。需要修改内核命令行时使用 `ait boot repack split boot-new.img --cmdline 'console=ttyS0'`。旧版 boot 和 vendor_boot 还支持 `--board`。
 
-重打包生成未签名的 boot 镜像。原有 boot v4 签名和镜像尾部的 AVB 数据只供拆包检查。需要签名的设备须按其镜像验证方案重新签名。
+## AVB footer
+
+`boot info` 会显示 AVB footer 的原始镜像大小、VBMeta 位置、签名算法和 hash 描述符。`boot unpack` 单独提取 `avb_footer.bin` 和 `vbmeta.img`，略过分区补齐空间。
+
+如需保留原 AVB 数据，向 `boot repack` 提供原始镜像。工具会比较重建后的整个原始载荷，确认字节完全一致后再复制原 AVB 数据。此操作也保留原 boot v4 签名。
+
+```sh
+ait boot unpack boot.img boot-work
+ait boot repack boot-work boot-copied.img --preserve-avb boot.img
+ait avb info boot-copied.img
+```
+
+普通 `boot repack` 输出无签名镜像。可以为编辑后的镜像添加新的 hash footer。下面的命令生成 `NONE` 签名算法的 VBMeta，供需要正式签名的流程用自己的密钥继续处理。
+
+```sh
+ait avb add-hash-footer boot-new.img boot-footer.img --partition-name boot
+ait avb strip boot-footer.img boot-raw.img
+ait avb extract boot-footer.img avb-work
+ait avb info avb-work/vbmeta.img
+```
+
+生成时可用 `--partition-size` 指定分区字节大小，默认按 AOSP 动态分区大小规则分配。可用 `--hash-algorithm sha512` 切换哈希算法，或用 `--salt` 固定十六进制盐值。输入已有 footer 时，命令会根据其中记录的原始镜像大小截取载荷，再添加新的 AVB 数据。独立 AVB 命令接收 raw 镜像，sparse 输入可先用 `sparse to-raw` 转换。
 
 ## Sparse 和 DTBO
 

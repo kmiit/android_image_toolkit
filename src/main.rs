@@ -1,5 +1,7 @@
 use clap::Parser;
 
+#[cfg(any(feature = "avb", feature = "boot"))]
+mod avb;
 #[cfg(feature = "boot")]
 mod boot;
 #[cfg(feature = "compression")]
@@ -7,13 +9,14 @@ mod compression;
 #[cfg(feature = "dtbo")]
 mod dtbo;
 #[cfg(any(
+    feature = "avb",
     feature = "boot",
     feature = "compression",
     feature = "sparse",
     feature = "dtbo"
 ))]
 mod files;
-#[cfg(any(feature = "boot", feature = "dtbo"))]
+#[cfg(any(feature = "avb", feature = "boot", feature = "dtbo"))]
 mod image;
 #[cfg(all(feature = "ramdisk", unix))]
 mod ramdisk;
@@ -49,6 +52,9 @@ enum Tool {
     #[cfg(feature = "dtbo")]
     /// Inspect, unpack, or repack Android DTB/DTBO tables
     Dtbo(dtbo::Args),
+    #[cfg(feature = "avb")]
+    /// Inspect, extract, strip, or add Android Verified Boot footers
+    Avb(avb::Args),
 }
 
 fn main() -> std::process::ExitCode {
@@ -83,5 +89,7 @@ fn run() -> anyhow::Result<()> {
         Tool::Sparse(args) => sparse::run(args),
         #[cfg(feature = "dtbo")]
         Tool::Dtbo(args) => dtbo::run(args),
+        #[cfg(feature = "avb")]
+        Tool::Avb(args) => avb::run(args),
     }
 }

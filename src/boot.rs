@@ -13,6 +13,7 @@ use anyhow::{Context, Result, ensure};
 use sha1::{Digest, Sha1};
 
 use crate::{
+    avb::Footer,
     files,
     image::{as_u32, check_range, copy_at, copy_exact, le32, put_le32},
 };
@@ -29,7 +30,7 @@ enum Command {
     Info { image: PathBuf },
     /// Extract files and a reusable header into a new directory
     Unpack { image: PathBuf, directory: PathBuf },
-    /// Rebuild an unsigned image from an unpacked directory
+    /// Rebuild an image from an unpacked directory
     Repack {
         directory: PathBuf,
         image: PathBuf,
@@ -39,6 +40,9 @@ enum Command {
         /// Replace the product name in legacy boot or vendor_boot headers
         #[arg(long)]
         board: Option<String>,
+        /// Preserve the original AVB data if the rebuilt payload is byte-for-byte identical
+        #[arg(long, value_name = "ORIGINAL_IMAGE")]
+        preserve_avb: Option<PathBuf>,
     },
 }
 
@@ -51,7 +55,14 @@ pub fn run(args: Args) -> Result<()> {
             image,
             cmdline,
             board,
-        } => repack(&directory, &image, cmdline.as_deref(), board.as_deref()),
+            preserve_avb,
+        } => repack(
+            &directory,
+            &image,
+            cmdline.as_deref(),
+            board.as_deref(),
+            preserve_avb.as_deref(),
+        ),
     }
 }
 
@@ -92,6 +103,7 @@ impl Section {
 
 impl Header {
     fn read(input: &mut File) -> Result<Self> {
+        input.rewind()?;
         let model = EitherHeader::read(input).context("read Android boot image header")?;
         let page_size = match &model {
             Standard(StandardHeader::V0(header)) => header.page_size,
@@ -208,6 +220,7 @@ impl Header {
 
     fn layout(&mut self, file_size: u64) -> Result<(Vec<LocatedSection>, u64)> {
         let mut offset = self.bytes.len() as u64;
+        check_range(0, offset, file_size, "padded boot header")?;
         let recovery_offset = self.recovery_offset().map(|offset| *offset);
         let mut sections = Vec::new();
         for (section, size) in Self::parts(&mut self.model) {
@@ -280,8 +293,10 @@ fn visit_fragments(
 fn info(path: &Path) -> Result<()> {
     let mut input = files::open(path)?;
     let len = input.metadata()?.len();
+    let footer = Footer::read(&mut input, len)?;
+    let payload_len = footer.as_ref().map_or(len, |footer| footer.original_size);
     let mut header = Header::read(&mut input)?;
-    let (sections, end) = header.layout(len)?;
+    let (sections, end) = header.layout(payload_len)?;
     match &header.model {
         Vendor(model) => {
             println!(
@@ -339,8 +354,11 @@ fn info(path: &Path) -> Result<()> {
             Ok(())
         },
     )?;
-    if len > end {
-        println!("Trailing data: {} bytes at {end:#x}", len - end);
+    if payload_len > end {
+        println!("Trailing data: {} bytes at {end:#x}", payload_len - end);
+    }
+    if let Some(footer) = footer {
+        footer.print(&mut input)?;
     }
     Ok(())
 }
@@ -348,8 +366,10 @@ fn info(path: &Path) -> Result<()> {
 fn unpack(path: &Path, directory: &Path) -> Result<()> {
     let mut input = files::open(path)?;
     let len = input.metadata()?.len();
+    let footer = Footer::read(&mut input, len)?;
+    let payload_len = footer.as_ref().map_or(len, |footer| footer.original_size);
     let mut header = Header::read(&mut input)?;
-    let (sections, end) = header.layout(len)?;
+    let (sections, end) = header.layout(payload_len)?;
     let fragmented = header.vendor_table()?.count > 0;
     files::directory(directory, |directory| {
         std::fs::write(directory.join("header.bin"), &header.bytes)?;
@@ -372,9 +392,12 @@ fn unpack(path: &Path, directory: &Path) -> Result<()> {
                 copy_at(input, &mut output, offset, size)
             },
         )?;
-        if len > end {
+        if payload_len > end {
             let mut output = File::create_new(directory.join("trailing.bin"))?;
-            copy_at(&mut input, &mut output, end, len - end)?;
+            copy_at(&mut input, &mut output, end, payload_len - end)?;
+        }
+        if let Some(footer) = footer {
+            footer.extract(&mut input, directory)?;
         }
         Ok(())
     })
@@ -510,7 +533,23 @@ fn update_strings(
     Ok(())
 }
 
-fn repack(directory: &Path, path: &Path, cmdline: Option<&str>, board: Option<&str>) -> Result<()> {
+fn repack(
+    directory: &Path,
+    path: &Path,
+    cmdline: Option<&str>,
+    board: Option<&str>,
+    preserve_avb: Option<&Path>,
+) -> Result<()> {
+    let mut original = preserve_avb
+        .map(|path| -> Result<_> {
+            let mut file = files::open(path)?;
+            let len = file.metadata()?.len();
+            let footer =
+                Footer::read(&mut file, len)?.context("original image has no AVB footer")?;
+            Ok((file, footer, len))
+        })
+        .transpose()?;
+    let preserving = original.is_some();
     let mut header = Header::read(&mut files::open(&directory.join("header.bin"))?)?;
     update_strings(&mut header.model, cmdline, board)?;
     let table = header.vendor_table()?;
@@ -526,9 +565,10 @@ fn repack(directory: &Path, path: &Path, cmdline: Option<&str>, board: Option<&s
     let mut stripped_signature = false;
     let mut payloads = Vec::new();
     let mut offset = header.bytes.len() as u64;
+    let mut data_end = offset;
     let mut recovery_offset = 0;
     for (section, field) in Header::parts(&mut header.model) {
-        if section == Section::BootSignature {
+        if section == Section::BootSignature && !preserving {
             stripped_signature = *field > 0;
             *field = 0;
             continue;
@@ -556,13 +596,16 @@ fn repack(directory: &Path, path: &Path, cmdline: Option<&str>, board: Option<&s
         }
         *field = as_u32(size, section.name())?;
         payloads.push((section, payload, size));
+        if size > 0 {
+            data_end = offset + size;
+        }
         offset += align(size, header.page_size);
     }
     if let Some(offset) = header.recovery_offset() {
         *offset = recovery_offset;
     }
 
-    if let Standard(StandardHeader::V0(model)) = &mut header.model {
+    if !preserving && let Standard(StandardHeader::V0(model)) = &mut header.model {
         // The AOSP digest includes only the size fields defined by this header version.
         let mut hash = Sha1::new();
         for (_, payload, _) in &payloads {
@@ -591,10 +634,74 @@ fn repack(directory: &Path, path: &Path, cmdline: Option<&str>, board: Option<&s
             }
             pad(output, *size, header.page_size)?;
         }
+        if let Some((input, footer, len)) = &mut original {
+            let trailing = Payload::read(directory.join("trailing.bin"), false)?;
+            if offset > footer.original_size {
+                ensure!(
+                    trailing.size == 0 && data_end <= footer.original_size,
+                    "rebuilt boot payload exceeds the original AVB image size"
+                );
+                output.set_len(footer.original_size)?;
+            } else {
+                trailing.write(output)?;
+            }
+            restore_avb(input, output, footer.original_size, *len)?;
+        }
         Ok(())
     })?;
-    if stripped_signature || directory.join("trailing.bin").exists() {
-        eprintln!("ait: repacked without the original boot signature and trailing data");
+    if !preserving {
+        if stripped_signature {
+            eprintln!("ait: omitted the original boot v4 signature");
+        }
+        if directory.join("avb_footer.bin").exists() {
+            eprintln!("ait: omitted the original AVB footer and VBMeta");
+        }
+        if directory.join("trailing.bin").exists() {
+            eprintln!("ait: omitted trailing boot image data");
+        }
     }
+    Ok(())
+}
+
+fn restore_avb(
+    original: &mut File,
+    output: &mut File,
+    original_size: u64,
+    partition_size: u64,
+) -> Result<()> {
+    ensure!(
+        output.metadata()?.len() == original_size,
+        "rebuilt boot payload size differs from the original; the AVB data cannot be preserved"
+    );
+    original.rewind()?;
+    output.rewind()?;
+    let mut left = original_size;
+    let mut before = [0; 65536];
+    let mut after = [0; 65536];
+    while left > 0 {
+        let count = left.min(before.len() as u64) as usize;
+        original.read_exact(&mut before[..count])?;
+        output.read_exact(&mut after[..count])?;
+        ensure!(
+            before[..count] == after[..count],
+            "rebuilt boot payload differs from the original at or after {:#x}; the AVB data cannot be preserved",
+            original_size - left
+        );
+        left -= count as u64;
+    }
+
+    let mut left = partition_size - original_size;
+    while left > 0 {
+        let count = left.min(before.len() as u64) as usize;
+        let bytes = &mut before[..count];
+        original.read_exact(bytes)?;
+        if bytes.iter().all(|&byte| byte == 0) {
+            output.seek_relative(count as i64)?;
+        } else {
+            output.write_all(bytes)?;
+        }
+        left -= count as u64;
+    }
+    output.set_len(partition_size)?;
     Ok(())
 }

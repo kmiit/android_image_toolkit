@@ -16,7 +16,6 @@ pub fn as_u32(size: u64, name: &str) -> Result<u32> {
     u32::try_from(size).map_err(|_| anyhow::anyhow!("{name} exceeds the format's 32-bit limit"))
 }
 
-#[cfg(any(feature = "boot", feature = "dtbo"))]
 pub fn check_range(offset: u64, size: u64, len: u64, name: &str) -> Result<()> {
     ensure!(
         offset <= len && size <= len - offset,
@@ -33,7 +32,6 @@ pub fn copy_exact(input: &mut impl Read, output: &mut impl Write, len: u64) -> R
     Ok(())
 }
 
-#[cfg(any(feature = "boot", feature = "dtbo"))]
 pub fn copy_at(
     input: &mut (impl Read + Seek),
     output: &mut impl Write,

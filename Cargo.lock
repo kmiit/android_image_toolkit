@@ -28,6 +28,7 @@ dependencies = [
  "clap",
  "crc32fast",
  "flate2",
+ "getrandom",
  "hadris-cpio-raw",
  "lp-sparse-rs",
  "lz4_flex",
@@ -35,6 +36,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "sha2",
  "tempfile",
  "zerocopy",
 ]
