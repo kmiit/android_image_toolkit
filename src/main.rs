@@ -6,6 +6,8 @@ mod avb;
 mod boot;
 #[cfg(feature = "compression")]
 mod compression;
+#[cfg(all(feature = "dtb", unix))]
+mod dtb;
 #[cfg(feature = "dtbo")]
 mod dtbo;
 #[cfg(all(feature = "erofs", unix))]
@@ -16,6 +18,7 @@ mod ext4;
     feature = "avb",
     feature = "boot",
     feature = "compression",
+    feature = "dtb",
     feature = "sparse",
     feature = "dtbo",
     feature = "erofs",
@@ -61,6 +64,9 @@ enum Tool {
     #[cfg(feature = "compression")]
     /// Compress or decompress Android image payloads
     Compression(compression::Args),
+    #[cfg(all(feature = "dtb", unix))]
+    /// Compile and decompile device trees
+    Dtb(dtb::Args),
     #[cfg(feature = "sparse")]
     /// Inspect or convert Android sparse images
     Sparse(sparse::Args),
@@ -109,6 +115,8 @@ fn run() -> anyhow::Result<()> {
         Tool::Ramdisk(args) => ramdisk::run(args),
         #[cfg(feature = "compression")]
         Tool::Compression(args) => compression::run(args),
+        #[cfg(all(feature = "dtb", unix))]
+        Tool::Dtb(args) => dtb::run(args),
         #[cfg(feature = "sparse")]
         Tool::Sparse(args) => sparse::run(args),
         #[cfg(feature = "dtbo")]

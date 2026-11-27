@@ -23,6 +23,7 @@ pub fn open(path: &Path) -> Result<File> {
     feature = "avb",
     feature = "boot",
     feature = "compression",
+    feature = "dtb",
     feature = "dtbo",
     feature = "payload-pack",
     feature = "sparse"
@@ -35,6 +36,7 @@ pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Re
     feature = "avb",
     feature = "boot",
     feature = "compression",
+    feature = "dtb",
     feature = "dtbo",
     feature = "erofs",
     feature = "ext4",

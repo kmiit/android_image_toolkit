@@ -25,6 +25,7 @@ version = "0.1.0"
 dependencies = [
  "abootimg-oxide",
  "anyhow",
+ "cc",
  "clap",
  "crc32c",
  "crc32fast",

@@ -26,6 +26,7 @@ cargo build --release --locked --no-default-features --features boot,sparse
 | `payload-pack` | `payload pack` | 从 raw 分区生成未签名的全量 payload；包含 `payload` |
 | `erofs` | `unpack`、`pack` | EROFS raw 镜像，保留扩展属性，支持 LZ4HC 打包 |
 | `ext4` | `unpack`、`pack` | ext4 raw 镜像，保留扩展属性和硬链接 |
+| `dtb` | `compile`、`decompile` | DTS/DTSI 与 DTB/DTBO 转换，支持符号、包含文件、排序 |
 
 解析和编解码复用 `abootimg-oxide`、`hadris-cpio-raw`、`lp-sparse-rs`、`flate2`、`lz4_flex`、`lzma-rust2` 等 Rust 库。
 
@@ -81,6 +82,16 @@ ait dtbo repack dtbo-work dtbo-new.img
 ```
 
 Sparse 编码默认使用 4096 字节块，raw 输入长度必须为块大小的整数倍。DTBO 工作目录中的 `dtbo.N` 是原始条目载荷。如果替换带压缩标记的条目，替换文件须使用相同的压缩格式。
+
+## 设备树
+
+```sh
+ait dtb compile board.dts board.dtb --symbols -i include/
+ait dtb compile overlay.dts overlay.dtbo --symbols
+ait dtb decompile board.dtb board.decoded.dts --sort
+```
+
+`dtb` 在构建时用 C 编译器、Bison 和 Flex 生成 DTC，并将其嵌入 `ait`。运行时从私有临时目录调用内嵌程序，无需安装 `dtc`。支持 DTC 原生的 `/include/` 与 `/incbin/`。使用 C `#include` 或宏的内核 DTS 须先用相应源码树的预处理配置展开。反编译保留设备树内容，原源码的注释和格式无法从 DTB 恢复。
 
 ## OTA payload
 

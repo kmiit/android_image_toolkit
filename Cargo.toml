@@ -6,12 +6,13 @@ rust-version = "1.100"
 description = "A feature-selectable Android image kitchen CLI"
 
 [features]
-default = ["boot", "ramdisk", "sparse", "dtbo", "avb", "payload-pack", "erofs", "ext4"]
+default = ["boot", "ramdisk", "sparse", "dtbo", "avb", "payload-pack", "erofs", "ext4", "dtb"]
 avb = ["dep:getrandom", "dep:sha2", "dep:tempfile"]
 boot = ["dep:abootimg-oxide", "dep:sha1", "dep:tempfile"]
 ramdisk = ["compression", "dep:hadris-cpio-raw", "dep:serde", "dep:serde_json"]
 compression = ["dep:flate2", "dep:lz4_flex", "dep:lzma-rust2", "dep:tempfile"]
 sparse = ["dep:crc32fast", "dep:lp-sparse-rs", "dep:tempfile", "dep:zerocopy"]
+dtb = ["dep:cc", "dep:tempfile"]
 dtbo = ["dep:tempfile"]
 erofs = ["dep:crc32c", "dep:rust-fs-erofs", "dep:rust-fs-core", "dep:serde", "dep:serde_json", "dep:tempfile"]
 ext4 = ["dep:rust-fs-ext4", "dep:serde", "dep:serde_json", "dep:tempfile"]
@@ -41,6 +42,9 @@ sha2 = { version = "0.11", optional = true }
 tempfile = { version = "3", optional = true }
 unpayload = { version = "0.1.2", default-features = false, features = ["http"], optional = true }
 zerocopy = { version = "0.8", optional = true }
+
+[build-dependencies]
+cc = { version = "1", optional = true }
 
 [patch.crates-io]
 rust-fs-core = { path = "compat/rust-fs-core-03" }
