@@ -1,0 +1,123 @@
+#![cfg(any(feature = "boot", feature = "sparse", all(feature = "ramdisk", unix)))]
+
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+fn ait(directory: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ait"))
+        .current_dir(directory)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn succeeds(directory: &Path, args: &[&str]) {
+    let result = ait(directory, args);
+    assert!(
+        result.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[cfg(feature = "boot")]
+#[test]
+fn resized_vendor_ramdisk_fragment_moves_the_next_fragment() {
+    const PAGE: usize = 4096;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut image = vec![0; PAGE * 3];
+    image[..8].copy_from_slice(b"VNDRBOOT");
+    for (offset, value) in [
+        (8, 4u32),
+        (12, PAGE as u32),
+        (24, 7),
+        (2096, 2128),
+        (2112, 216),
+        (2116, 2),
+        (2120, 108),
+        (2 * PAGE, 3),
+        (2 * PAGE + 108, 4),
+        (2 * PAGE + 112, 3),
+    ] {
+        image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    image[PAGE..PAGE + 7].copy_from_slice(b"abcDEFG");
+    fs::write(dir.join("vendor.img"), image).unwrap();
+
+    succeeds(dir, &["boot", "unpack", "vendor.img", "work"]);
+    let replacement = vec![b'x'; PAGE + 10];
+    fs::write(dir.join("work/vendor_ramdisk_00"), &replacement).unwrap();
+    succeeds(dir, &["boot", "repack", "work", "updated.img"]);
+    let updated = fs::read(dir.join("updated.img")).unwrap();
+    assert_eq!(&updated[PAGE..PAGE + replacement.len()], replacement);
+    assert_eq!(&updated[(PAGE + replacement.len())..][..4], b"DEFG");
+    let table = &updated[3 * PAGE..];
+    assert_eq!(&table[112..116], &(replacement.len() as u32).to_le_bytes());
+}
+
+#[cfg(feature = "sparse")]
+#[test]
+fn malformed_sparse_checksum_does_not_publish_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let raw: Vec<u8> = (0..4096).map(|index| (index % 151) as u8).collect();
+    fs::write(dir.join("input.raw"), &raw).unwrap();
+    succeeds(
+        dir,
+        &["sparse", "from-raw", "input.raw", "valid.simg", "--crc"],
+    );
+    succeeds(dir, &["sparse", "to-raw", "valid.simg", "valid.raw"]);
+    assert_eq!(fs::read(dir.join("valid.raw")).unwrap(), raw);
+
+    let mut image = fs::read(dir.join("valid.simg")).unwrap();
+    *image.last_mut().unwrap() ^= 1;
+    fs::write(dir.join("invalid.simg"), image).unwrap();
+    assert!(
+        !ait(dir, &["sparse", "to-raw", "invalid.simg", "invalid.raw"])
+            .status
+            .success()
+    );
+    assert!(!dir.join("invalid.raw").exists());
+}
+
+#[cfg(all(feature = "ramdisk", unix))]
+#[test]
+fn ramdisk_rejects_paths_beneath_symlinks() {
+    use hadris_cpio_raw::{NEWC_HEADER_LEN, NewcFields, NewcHeader};
+
+    fn record(archive: &mut Vec<u8>, name: &str, mode: u32, data: &[u8]) {
+        let fields = NewcFields {
+            mode,
+            nlink: 1,
+            namesize: (name.len() + 1) as u32,
+            filesize: data.len() as u32,
+            ..Default::default()
+        };
+        archive.extend_from_slice(&NewcHeader::new(&fields).0);
+        archive.extend_from_slice(name.as_bytes());
+        let header = NEWC_HEADER_LEN + name.len() + 1;
+        archive.extend_from_slice(&[0; 4][..1 + (4 - header % 4) % 4]);
+        archive.extend_from_slice(data);
+        archive.extend_from_slice(&[0; 3][..(4 - data.len() % 4) % 4]);
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut archive = Vec::new();
+    record(&mut archive, "link", 0o120777, b"../..");
+    record(&mut archive, "link/escaped", 0o100644, b"contents");
+    record(&mut archive, "TRAILER!!!", 0, b"");
+    fs::write(dir.join("input.cpio"), archive).unwrap();
+
+    assert!(
+        !ait(dir, &["ramdisk", "unpack", "input.cpio", "output"])
+            .status
+            .success()
+    );
+    assert!(!dir.join("escaped").exists());
+    assert!(!dir.join("output").exists());
+}

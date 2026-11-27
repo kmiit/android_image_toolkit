@@ -1,0 +1,600 @@
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+use abootimg_oxide::{
+    EitherHeader::{self, Standard, Vendor},
+    Header as StandardHeader, HeaderV0Versioned,
+    binrw::{BinRead, BinWrite},
+};
+use anyhow::{Context, Result, ensure};
+use sha1::{Digest, Sha1};
+
+use crate::{
+    files,
+    image::{as_u32, check_range, copy_at, copy_exact, le32, put_le32},
+};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Display image header and section layout
+    Info { image: PathBuf },
+    /// Extract files and a reusable header into a new directory
+    Unpack { image: PathBuf, directory: PathBuf },
+    /// Rebuild an unsigned image from an unpacked directory
+    Repack {
+        directory: PathBuf,
+        image: PathBuf,
+        /// Replace the kernel command line in the image header
+        #[arg(long, allow_hyphen_values = true)]
+        cmdline: Option<String>,
+        /// Replace the product name in legacy boot or vendor_boot headers
+        #[arg(long)]
+        board: Option<String>,
+    },
+}
+
+pub fn run(args: Args) -> Result<()> {
+    match args.command {
+        Command::Info { image } => info(&image),
+        Command::Unpack { image, directory } => unpack(&image, &directory),
+        Command::Repack {
+            directory,
+            image,
+            cmdline,
+            board,
+        } => repack(&directory, &image, cmdline.as_deref(), board.as_deref()),
+    }
+}
+
+struct Header {
+    model: EitherHeader,
+    page_size: u32,
+    bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Kernel,
+    Ramdisk,
+    Second,
+    RecoveryDtbo,
+    Dtb,
+    BootSignature,
+    VendorRamdisk,
+    VendorTable,
+    Bootconfig,
+}
+
+impl Section {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Kernel => "kernel",
+            Self::Ramdisk => "ramdisk",
+            Self::Second => "second",
+            Self::RecoveryDtbo => "recovery_dtbo",
+            Self::Dtb => "dtb",
+            Self::BootSignature => "boot_signature",
+            Self::VendorRamdisk => "vendor_ramdisk",
+            Self::VendorTable => "vendor_ramdisk_table",
+            Self::Bootconfig => "bootconfig",
+        }
+    }
+}
+
+impl Header {
+    fn read(input: &mut File) -> Result<Self> {
+        let model = EitherHeader::read(input).context("read Android boot image header")?;
+        let page_size = match &model {
+            Standard(StandardHeader::V0(header)) => header.page_size,
+            Standard(StandardHeader::V3(_)) => 4096,
+            Vendor(header) => header.page_size,
+        };
+        ensure!(
+            (512..=65536).contains(&page_size) && page_size.is_power_of_two(),
+            "invalid boot image page size {page_size}"
+        );
+        let header_span = align(input.stream_position()?, page_size);
+        let mut bytes = vec![0; header_span as usize];
+        input.rewind()?;
+        input
+            .read_exact(&mut bytes)
+            .context("read padded boot header")?;
+        if matches!(model, Vendor(_)) {
+            let version = le32(&bytes, 8);
+            ensure!(
+                matches!(version, 3 | 4),
+                "unsupported vendor_boot header version {version}"
+            );
+        }
+        Ok(Self {
+            model,
+            page_size,
+            bytes,
+        })
+    }
+
+    fn parts(model: &mut EitherHeader) -> Vec<(Section, &mut u32)> {
+        match model {
+            Standard(StandardHeader::V0(header)) => {
+                let mut parts = vec![
+                    (Section::Kernel, &mut header.kernel_size),
+                    (Section::Ramdisk, &mut header.ramdisk_size),
+                    (Section::Second, &mut header.second_bootloader_size),
+                ];
+                match &mut header.versioned {
+                    HeaderV0Versioned::V0 => {}
+                    HeaderV0Versioned::V1 {
+                        recovery_dtbo_size, ..
+                    } => {
+                        parts.push((Section::RecoveryDtbo, recovery_dtbo_size));
+                    }
+                    HeaderV0Versioned::V2 {
+                        recovery_dtbo_size,
+                        dtb_size,
+                        ..
+                    } => {
+                        parts.push((Section::RecoveryDtbo, recovery_dtbo_size));
+                        parts.push((Section::Dtb, dtb_size));
+                    }
+                }
+                parts
+            }
+            Standard(StandardHeader::V3(header)) => {
+                let mut parts = vec![
+                    (Section::Kernel, &mut header.kernel_size),
+                    (Section::Ramdisk, &mut header.ramdisk_size),
+                ];
+                if let Some(signature) = &mut header.v4_signature_size {
+                    parts.push((Section::BootSignature, signature));
+                }
+                parts
+            }
+            Vendor(header) => {
+                let mut parts = vec![
+                    (Section::VendorRamdisk, &mut header.vendor_ramdisk_size),
+                    (Section::Dtb, &mut header.dtb_size),
+                ];
+                if let Some(v4) = &mut header.v4 {
+                    parts.push((Section::VendorTable, &mut v4.vendor_ramdisk_table_size));
+                    parts.push((Section::Bootconfig, &mut v4.bootconfig_size));
+                }
+                parts
+            }
+        }
+    }
+
+    fn vendor_table(&self) -> Result<VendorTable> {
+        if let Vendor(header) = &self.model
+            && let Some(v4) = &header.v4
+        {
+            let count = u64::from(v4.vendor_ramdisk_table_entry_num);
+            let entry_size = u64::from(v4.vendor_ramdisk_table_entry_size);
+            ensure!(
+                (count == 0 || entry_size >= 108)
+                    && count * entry_size == u64::from(v4.vendor_ramdisk_table_size),
+                "invalid vendor ramdisk table dimensions"
+            );
+            return Ok(VendorTable { count, entry_size });
+        }
+        Ok(VendorTable {
+            count: 0,
+            entry_size: 0,
+        })
+    }
+
+    fn recovery_offset(&mut self) -> Option<&mut u64> {
+        let Standard(StandardHeader::V0(header)) = &mut self.model else {
+            return None;
+        };
+        match &mut header.versioned {
+            HeaderV0Versioned::V0 => None,
+            HeaderV0Versioned::V1 {
+                recovery_dtbo_addr, ..
+            }
+            | HeaderV0Versioned::V2 {
+                recovery_dtbo_addr, ..
+            } => Some(recovery_dtbo_addr),
+        }
+    }
+
+    fn layout(&mut self, file_size: u64) -> Result<(Vec<LocatedSection>, u64)> {
+        let mut offset = self.bytes.len() as u64;
+        let recovery_offset = self.recovery_offset().map(|offset| *offset);
+        let mut sections = Vec::new();
+        for (section, size) in Self::parts(&mut self.model) {
+            let size = u64::from(*size);
+            if section == Section::RecoveryDtbo && size > 0 {
+                let declared = recovery_offset.unwrap();
+                ensure!(
+                    declared == offset,
+                    "recovery DTBO offset {declared:#x} differs from the expected {offset:#x}"
+                );
+            }
+            if size > 0 {
+                check_range(offset, size, file_size, section.name())?;
+            }
+            sections.push(LocatedSection {
+                section,
+                offset,
+                size,
+            });
+            offset += align(size, self.page_size);
+        }
+        Ok((sections, offset.min(file_size)))
+    }
+}
+
+struct LocatedSection {
+    section: Section,
+    offset: u64,
+    size: u64,
+}
+
+struct VendorTable {
+    count: u64,
+    entry_size: u64,
+}
+
+fn align(value: u64, page: u32) -> u64 {
+    let page = u64::from(page);
+    value.div_ceil(page) * page
+}
+
+fn cstr(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes.split(|&byte| byte == 0).next().unwrap_or_default()).into_owned()
+}
+
+fn visit_fragments(
+    input: &mut File,
+    header: &Header,
+    sections: &[LocatedSection],
+    mut visit: impl FnMut(&mut File, u64, u64, u64, &[u8; 108]) -> Result<()>,
+) -> Result<()> {
+    let table = header.vendor_table()?;
+    if table.count == 0 {
+        return Ok(());
+    }
+    let mut entry = [0; 108];
+    for index in 0..table.count {
+        input.seek(SeekFrom::Start(
+            sections[2].offset + index * table.entry_size,
+        ))?;
+        input.read_exact(&mut entry)?;
+        let size = u64::from(le32(&entry, 0));
+        let offset = u64::from(le32(&entry, 4));
+        check_range(offset, size, sections[0].size, "vendor ramdisk fragment")?;
+        visit(input, index, sections[0].offset + offset, size, &entry)?;
+    }
+    Ok(())
+}
+
+fn info(path: &Path) -> Result<()> {
+    let mut input = files::open(path)?;
+    let len = input.metadata()?.len();
+    let mut header = Header::read(&mut input)?;
+    let (sections, end) = header.layout(len)?;
+    match &header.model {
+        Vendor(model) => {
+            println!(
+                "VNDRBOOT v{}, page size {}",
+                model.header_version(),
+                header.page_size
+            );
+            println!("Board: {:?}", cstr(model.board_name.as_slice()));
+            println!("Command line: {:?}", cstr(model.cmdline.as_slice()));
+        }
+        Standard(model) => {
+            println!(
+                "ANDROID! v{}, page size {}",
+                model.header_version(),
+                header.page_size
+            );
+            let cmdline = match model {
+                StandardHeader::V0(model) => {
+                    println!("Board: {:?}", cstr(model.board_name.as_slice()));
+                    let mut cmdline = cstr(&model.cmdline[..512]);
+                    cmdline.push_str(&cstr(&model.cmdline[512..]));
+                    cmdline
+                }
+                StandardHeader::V3(model) => cstr(model.cmdline.as_slice()),
+            };
+            println!("Command line: {cmdline:?}");
+            let os = model.osversionpatch();
+            if os.version().0 != 0 {
+                println!("OS version: {}", os.version());
+            }
+            if os.patch().0 != 0 {
+                println!("OS patch level: {}", os.patch());
+            }
+        }
+    }
+    for section in &sections {
+        println!(
+            "{}: {} bytes at {:#x}",
+            section.section.name(),
+            section.size,
+            section.offset
+        );
+    }
+    visit_fragments(
+        &mut input,
+        &header,
+        &sections,
+        |_, index, offset, size, entry| {
+            println!(
+                "  fragment {index}: {} bytes at {offset:#x}, name {:?}, type {}",
+                size,
+                cstr(&entry[12..44]),
+                le32(entry, 8)
+            );
+            Ok(())
+        },
+    )?;
+    if len > end {
+        println!("Trailing data: {} bytes at {end:#x}", len - end);
+    }
+    Ok(())
+}
+
+fn unpack(path: &Path, directory: &Path) -> Result<()> {
+    let mut input = files::open(path)?;
+    let len = input.metadata()?.len();
+    let mut header = Header::read(&mut input)?;
+    let (sections, end) = header.layout(len)?;
+    let fragmented = header.vendor_table()?.count > 0;
+    files::directory(directory, |directory| {
+        std::fs::write(directory.join("header.bin"), &header.bytes)?;
+        for located in &sections {
+            let name = located.section.name();
+            if (located.size == 0 && !matches!(located.section, Section::Kernel | Section::Ramdisk))
+                || (fragmented && located.section == Section::VendorRamdisk)
+            {
+                continue;
+            }
+            let mut output = File::create_new(directory.join(name))?;
+            copy_at(&mut input, &mut output, located.offset, located.size)?;
+        }
+        visit_fragments(
+            &mut input,
+            &header,
+            &sections,
+            |input, index, offset, size, _| {
+                let mut output = File::create_new(directory.join(fragment_name(index)))?;
+                copy_at(input, &mut output, offset, size)
+            },
+        )?;
+        if len > end {
+            let mut output = File::create_new(directory.join("trailing.bin"))?;
+            copy_at(&mut input, &mut output, end, len - end)?;
+        }
+        Ok(())
+    })
+}
+
+fn fragment_name(index: u64) -> String {
+    format!("vendor_ramdisk_{index:02}")
+}
+
+struct Payload {
+    path: PathBuf,
+    size: u64,
+}
+
+impl Payload {
+    fn read(path: PathBuf, required: bool) -> Result<Self> {
+        let size = match std::fs::metadata(&path) {
+            Ok(meta) => {
+                ensure!(meta.is_file(), "{} is not a regular file", path.display());
+                meta.len()
+            }
+            Err(error) if !required && error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+        };
+        as_u32(size, "boot section")?;
+        Ok(Self { path, size })
+    }
+
+    fn open(&self) -> Result<File> {
+        let file = files::open(&self.path)?;
+        ensure!(
+            file.metadata()?.len() == self.size,
+            "{} changed size during repack",
+            self.path.display()
+        );
+        Ok(file)
+    }
+
+    fn write(&self, output: &mut File) -> Result<()> {
+        if self.size > 0 {
+            copy_exact(&mut self.open()?, output, self.size)?;
+        }
+        Ok(())
+    }
+
+    fn hash(&self, hash: &mut Sha1) -> Result<()> {
+        if self.size > 0 {
+            let mut input = self.open()?;
+            let mut buf = [0; 65536];
+            let mut remaining = self.size;
+            while remaining > 0 {
+                let count = remaining.min(buf.len() as u64) as usize;
+                input.read_exact(&mut buf[..count])?;
+                hash.update(&buf[..count]);
+                remaining -= count as u64;
+            }
+        }
+        hash.update((self.size as u32).to_le_bytes());
+        Ok(())
+    }
+}
+
+fn pad(output: &mut File, size: u64, page_size: u32) -> Result<()> {
+    static ZERO: [u8; 65536] = [0; 65536];
+    output.write_all(&ZERO[..(align(size, page_size) - size) as usize])?;
+    Ok(())
+}
+
+fn write_vendor_table(
+    table: &Payload,
+    entry_size: u64,
+    fragments: &[Payload],
+    output: &mut File,
+) -> Result<()> {
+    let mut input = table.open()?;
+    let mut offset = 0;
+    let mut fields = [0; 8];
+    for fragment in fragments {
+        input.read_exact(&mut fields)?;
+        put_le32(
+            &mut fields,
+            0,
+            as_u32(fragment.size, "vendor ramdisk fragment")?,
+        );
+        put_le32(&mut fields, 4, as_u32(offset, "vendor ramdisk offset")?);
+        output.write_all(&fields)?;
+        copy_exact(&mut input, output, entry_size - fields.len() as u64)?;
+        offset += fragment.size;
+    }
+    Ok(())
+}
+
+fn set_string(field: &mut [u8], value: &[u8], name: &str) -> Result<()> {
+    ensure!(
+        value.len() < field.len() && !value.contains(&0),
+        "{name} must contain at most {} bytes without NUL",
+        field.len() - 1
+    );
+    field.fill(0);
+    field[..value.len()].copy_from_slice(value);
+    Ok(())
+}
+
+fn update_strings(
+    header: &mut EitherHeader,
+    cmdline: Option<&str>,
+    board: Option<&str>,
+) -> Result<()> {
+    if let Some(board) = board {
+        let field = match header {
+            Standard(StandardHeader::V0(header)) => &mut header.board_name,
+            Vendor(header) => &mut header.board_name,
+            Standard(StandardHeader::V3(_)) => {
+                anyhow::bail!("boot headers v3 and v4 have no board field")
+            }
+        };
+        set_string(field, board.as_bytes(), "board")?;
+    }
+    if let Some(cmdline) = cmdline {
+        let bytes = cmdline.as_bytes();
+        match header {
+            Standard(StandardHeader::V0(header)) => {
+                let (first, rest) = bytes.split_at(bytes.len().min(511));
+                set_string(&mut header.cmdline[..512], first, "cmdline")?;
+                set_string(&mut header.cmdline[512..], rest, "legacy extra cmdline")?;
+            }
+            Standard(StandardHeader::V3(header)) => {
+                set_string(header.cmdline.as_mut_slice(), bytes, "cmdline")?
+            }
+            Vendor(header) => set_string(header.cmdline.as_mut_slice(), bytes, "vendor cmdline")?,
+        }
+    }
+    Ok(())
+}
+
+fn repack(directory: &Path, path: &Path, cmdline: Option<&str>, board: Option<&str>) -> Result<()> {
+    let mut header = Header::read(&mut files::open(&directory.join("header.bin"))?)?;
+    update_strings(&mut header.model, cmdline, board)?;
+    let table = header.vendor_table()?;
+    let mut fragments = Vec::new();
+    let mut vendor_size = 0;
+    for index in 0..table.count {
+        let fragment = Payload::read(directory.join(fragment_name(index)), true)?;
+        vendor_size += fragment.size;
+        as_u32(vendor_size, "vendor ramdisk")?;
+        fragments.push(fragment);
+    }
+
+    let mut stripped_signature = false;
+    let mut payloads = Vec::new();
+    let mut offset = header.bytes.len() as u64;
+    let mut recovery_offset = 0;
+    for (section, field) in Header::parts(&mut header.model) {
+        if section == Section::BootSignature {
+            stripped_signature = *field > 0;
+            *field = 0;
+            continue;
+        }
+
+        let fragmented = section == Section::VendorRamdisk && table.count > 0;
+        let payload = if fragmented {
+            ensure!(
+                !directory.join(section.name()).exists(),
+                "edit the numbered vendor ramdisk fragments in this workspace"
+            );
+            None
+        } else {
+            Some(Payload::read(directory.join(section.name()), *field > 0)?)
+        };
+        let size = payload.as_ref().map_or(vendor_size, |file| file.size);
+        if section == Section::VendorTable {
+            ensure!(
+                size == u64::from(*field),
+                "vendor ramdisk table size changed"
+            );
+        }
+        if section == Section::RecoveryDtbo && size > 0 {
+            recovery_offset = offset;
+        }
+        *field = as_u32(size, section.name())?;
+        payloads.push((section, payload, size));
+        offset += align(size, header.page_size);
+    }
+    if let Some(offset) = header.recovery_offset() {
+        *offset = recovery_offset;
+    }
+
+    if let Standard(StandardHeader::V0(model)) = &mut header.model {
+        // The AOSP digest includes only the size fields defined by this header version.
+        let mut hash = Sha1::new();
+        for (_, payload, _) in &payloads {
+            payload.as_ref().unwrap().hash(&mut hash)?;
+        }
+        model.hash_digest.fill(0);
+        model.hash_digest[..20].copy_from_slice(&hash.finalize());
+    }
+    header
+        .model
+        .write(&mut io::Cursor::new(&mut header.bytes))?;
+
+    files::write(path, |output| {
+        output.write_all(&header.bytes)?;
+        for (section, payload, size) in &payloads {
+            match payload {
+                None => {
+                    for fragment in &fragments {
+                        fragment.write(output)?;
+                    }
+                }
+                Some(table_file) if *section == Section::VendorTable && table.count > 0 => {
+                    write_vendor_table(table_file, table.entry_size, &fragments, output)?;
+                }
+                Some(payload) => payload.write(output)?,
+            }
+            pad(output, *size, header.page_size)?;
+        }
+        Ok(())
+    })?;
+    if stripped_signature || directory.join("trailing.bin").exists() {
+        eprintln!("ait: repacked without the original boot signature and trailing data");
+    }
+    Ok(())
+}

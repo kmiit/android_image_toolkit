@@ -1,3 +1,87 @@
-fn main() {
-    println!("Hello, world!");
+use clap::Parser;
+
+#[cfg(feature = "boot")]
+mod boot;
+#[cfg(feature = "compression")]
+mod compression;
+#[cfg(feature = "dtbo")]
+mod dtbo;
+#[cfg(any(
+    feature = "boot",
+    feature = "compression",
+    feature = "sparse",
+    feature = "dtbo"
+))]
+mod files;
+#[cfg(any(feature = "boot", feature = "dtbo"))]
+mod image;
+#[cfg(all(feature = "ramdisk", unix))]
+mod ramdisk;
+#[cfg(feature = "sparse")]
+mod sparse;
+
+#[cfg(all(feature = "ramdisk", not(unix)))]
+compile_error!("The ramdisk feature requires a Unix host for symlinks and file metadata");
+
+#[derive(Parser)]
+#[command(version, about = "Android image tools", arg_required_else_help = true)]
+struct Cli {
+    #[command(subcommand)]
+    tool: Tool,
+}
+
+#[derive(clap::Subcommand)]
+enum Tool {
+    /// List the tools compiled into this binary
+    Tools,
+    #[cfg(feature = "boot")]
+    /// Inspect, unpack, or repack Android boot images
+    Boot(boot::Args),
+    #[cfg(all(feature = "ramdisk", unix))]
+    /// Inspect, unpack, or pack Android ramdisk archives
+    Ramdisk(ramdisk::Args),
+    #[cfg(feature = "compression")]
+    /// Compress or decompress Android image payloads
+    Compression(compression::Args),
+    #[cfg(feature = "sparse")]
+    /// Inspect or convert Android sparse images
+    Sparse(sparse::Args),
+    #[cfg(feature = "dtbo")]
+    /// Inspect, unpack, or repack Android DTB/DTBO tables
+    Dtbo(dtbo::Args),
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("ait: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
+    match Cli::parse().tool {
+        Tool::Tools => {
+            let command = <Cli as clap::CommandFactory>::command();
+            for tool in command
+                .get_subcommands()
+                .filter(|c| !matches!(c.get_name(), "tools" | "help"))
+            {
+                println!("{}", tool.get_name());
+            }
+            Ok(())
+        }
+        #[cfg(feature = "boot")]
+        Tool::Boot(args) => boot::run(args),
+        #[cfg(all(feature = "ramdisk", unix))]
+        Tool::Ramdisk(args) => ramdisk::run(args),
+        #[cfg(feature = "compression")]
+        Tool::Compression(args) => compression::run(args),
+        #[cfg(feature = "sparse")]
+        Tool::Sparse(args) => sparse::run(args),
+        #[cfg(feature = "dtbo")]
+        Tool::Dtbo(args) => dtbo::run(args),
+    }
 }
