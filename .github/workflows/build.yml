@@ -37,7 +37,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       EXECUTABLE: ${{ matrix.executable || 'ait' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
       - name: Install Linux build tools
@@ -114,12 +114,12 @@ jobs:
       - name: Package static Android binary
         if: matrix.target == 'aarch64-linux-android'
         run: tar -C "target/android-static/$TARGET/release" -czf "$RUNNER_TEMP/ait-$TARGET-static.tar.gz" ait
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ait-${{ matrix.target }}
           path: ${{ runner.temp }}/ait-${{ matrix.target }}.tar.gz
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: matrix.target == 'aarch64-linux-android'
         with:
           name: ait-${{ matrix.target }}-static
