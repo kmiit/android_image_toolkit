@@ -1,43 +1,19 @@
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::Path,
 };
 
 use anyhow::{Result, ensure};
+use flate2::read::{MultiGzDecoder, ZlibDecoder};
+use lz4_flex::frame::FrameDecoder;
 
 use crate::{
     files,
     image::{as_u32, check_range, copy_at, copy_exact},
 };
 
-const MAGIC: u32 = 0xd7b7ab1e;
-
-#[derive(clap::Args)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(clap::Subcommand)]
-enum Command {
-    /// Display the table and all entry metadata
-    Info { image: PathBuf },
-    /// Extract a table header and its DTB/DTBO payloads into a new directory
-    Unpack { image: PathBuf, directory: PathBuf },
-    /// Rebuild a table image from an unpacked directory
-    Repack { directory: PathBuf, image: PathBuf },
-}
-
-pub fn run(args: Args) -> Result<()> {
-    match args.command {
-        Command::Info { image } => inspect(&image, None),
-        Command::Unpack { image, directory } => {
-            files::directory(&directory, |dir| inspect(&image, Some(dir)))
-        }
-        Command::Repack { directory, image } => repack(&directory, &image),
-    }
-}
+pub(super) const MAGIC: u32 = 0xd7b7ab1e;
 
 fn be32(data: &[u8], offset: usize) -> u32 {
     u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap())
@@ -101,8 +77,16 @@ fn filename(index: u32) -> String {
     format!("dtbo.{index}")
 }
 
-fn inspect(path: &Path, directory: Option<&Path>) -> Result<()> {
-    let mut input = files::open(path)?;
+pub(super) fn info(input: File) -> Result<()> {
+    inspect(input, None)
+}
+
+pub(super) fn unpack(path: &Path, directory: &Path) -> Result<()> {
+    let input = files::open(path)?;
+    files::directory(directory, |dir| inspect(input, Some(dir)))
+}
+
+fn inspect(mut input: File, directory: Option<&Path>) -> Result<()> {
     let len = input.metadata()?.len();
     let table = Table::read(&mut input)?;
     check_range(0, table.total, len, "DT image")?;
@@ -122,20 +106,15 @@ fn inspect(path: &Path, directory: Option<&Path>) -> Result<()> {
             println!("Trailing data: {} bytes", len - table.total);
         }
     }
-    let mut entry = [0; 64];
     let entry_prefix = if table.version == 2 { 64 } else { 32 };
     for index in 0..table.count {
-        input.seek(SeekFrom::Start(
-            table.entry_at + u64::from(index) * table.entry_size,
-        ))?;
-        input.read_exact(&mut entry[..entry_prefix])?;
-        let size = u64::from(be32(&entry, 0));
-        let offset = u64::from(be32(&entry, 4));
-        ensure!(
-            size == 0 || offset >= table.table_end(),
-            "DT entry {index} overlaps the table"
-        );
-        check_range(offset, size, table.total, "DT payload")?;
+        let entry = Entry::read(&mut input, &table, index)?;
+        let Entry {
+            offset,
+            size,
+            fields,
+            ..
+        } = entry;
         if let Some(dir) = directory {
             copy_at(
                 &mut input,
@@ -144,7 +123,7 @@ fn inspect(path: &Path, directory: Option<&Path>) -> Result<()> {
                 size,
             )?;
         } else {
-            let fields: Vec<_> = entry[16..entry_prefix]
+            let custom: Vec<_> = fields[16..entry_prefix]
                 .as_chunks::<4>()
                 .0
                 .iter()
@@ -157,16 +136,82 @@ fn inspect(path: &Path, directory: Option<&Path>) -> Result<()> {
             };
             println!(
                 "{index}: {size} bytes at {offset:#x}, id {:#x}, rev {:#x}, {values} {}",
-                be32(&entry, 8),
-                be32(&entry, 12),
-                fields.join(" ")
+                be32(&fields, 8),
+                be32(&fields, 12),
+                custom.join(" ")
             );
         }
     }
     Ok(())
 }
 
-fn repack(directory: &Path, path: &Path) -> Result<()> {
+struct Entry {
+    offset: u64,
+    size: u64,
+    flags: u32,
+    fields: [u8; 64],
+}
+
+impl Entry {
+    fn read(input: &mut File, table: &Table, index: u32) -> Result<Self> {
+        ensure!(
+            index < table.count,
+            "DT entry {index} out of range ({} entries)",
+            table.count
+        );
+        let mut fields = [0; 64];
+        let prefix = if table.version == 2 { 64 } else { 32 };
+        input.seek(SeekFrom::Start(
+            table.entry_at + u64::from(index) * table.entry_size,
+        ))?;
+        input.read_exact(&mut fields[..prefix])?;
+        let size = u64::from(be32(&fields, 0));
+        let offset = u64::from(be32(&fields, 4));
+        ensure!(
+            size == 0 || offset >= table.table_end(),
+            "DT entry {index} overlaps the table"
+        );
+        check_range(offset, size, table.total, "DT payload")?;
+        let flags = if table.version > 0 {
+            be32(&fields, 16)
+        } else {
+            0
+        };
+        Ok(Self {
+            offset,
+            size,
+            flags,
+            fields,
+        })
+    }
+}
+
+pub(super) fn extract(path: &Path, index: u32, output: &mut File, raw: bool) -> Result<()> {
+    let mut input = files::open(path)?;
+    let table = Table::read(&mut input)?;
+    check_range(0, table.total, input.metadata()?.len(), "DT image")?;
+    let Entry {
+        offset,
+        size,
+        flags,
+        ..
+    } = Entry::read(&mut input, &table, index)?;
+    let compression = flags & 0xf;
+    if raw || compression == 0 {
+        return copy_at(&mut input, output, offset, size);
+    }
+    input.seek(SeekFrom::Start(offset))?;
+    let input = input.take(size);
+    match compression {
+        1 => io::copy(&mut ZlibDecoder::new(input), output)?,
+        2 => io::copy(&mut MultiGzDecoder::new(input), output)?,
+        3 => io::copy(&mut FrameDecoder::new(input), output)?,
+        _ => anyhow::bail!("unsupported DT entry compression {compression}"),
+    };
+    Ok(())
+}
+
+pub(super) fn repack(directory: &Path, path: &Path) -> Result<()> {
     let mut header = files::open(&directory.join("header.bin"))?;
     let table = Table::read(&mut header)?;
     let mut offset = table.table_end();

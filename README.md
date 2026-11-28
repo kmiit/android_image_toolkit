@@ -21,7 +21,7 @@ cargo build --release --locked --no-default-features --features boot,sparse
 | `ramdisk` | `info`、`unpack`、`pack` | CPIO newc / crc 读取、newc 写入、压缩检测、符号链接、硬链接及 Android 文件元数据 |
 | `compression` | `info`、`compress`、`decompress` | gzip、LZ4 frame、Android legacy LZ4、XZ |
 | `sparse` | `info`、`to-raw`、`from-raw` | Android sparse v1 与 raw 双向转换、CRC32 校验 |
-| `dtbo` | `info`、`unpack`、`repack` | Android DTB/DTBO 表 v0–v2，保留条目 ID、版本、自定义字段、压缩标记和载荷 |
+| `dtbo` | `dtb info`、`extract`、`unpack`、`repack` | Android DT 表 v0–v2，`dtbo` 也是同一入口的别名 |
 | `avb` | `info`、`extract`、`strip`、`add-hash-footer` | AVB footer、内嵌或独立 VBMeta、无签名 hash footer 生成 |
 | `payload` | `list`、`extract` | 本地 `payload.bin`、OTA ZIP、HTTP(S)；支持选择分区和增量 OTA |
 | `payload-pack` | `payload pack` | 从 raw 分区生成未签名的全量 payload；包含 `payload` |
@@ -84,8 +84,8 @@ ait avb info avb-work/vbmeta.img
 ```sh
 ait sparse to-raw system.simg system.raw
 ait sparse from-raw system.raw system-new.simg --crc
-ait dtbo unpack dtbo.img dtbo-work
-ait dtbo repack dtbo-work dtbo-new.img
+ait dtb unpack dtbo.img dtbo-work
+ait dtb repack dtbo-work dtbo-new.img
 ```
 
 Sparse 编码默认使用 4096 字节块，raw 输入长度必须为块大小的整数倍。DTBO 工作目录中的 `dtbo.N` 是原始条目载荷。如果替换带压缩标记的条目，替换文件须使用相同的压缩格式。
@@ -97,7 +97,11 @@ ait dtb compile board.dts board.dtb --symbols -i include/
 ait dtb compile overlay.dts overlay.dtbo --symbols
 ait dtb apply board.dtb board-merged.dtb overlay.dtbo
 ait dtb decompile board.dtb board.decoded.dts --sort
+ait dtb decompile dtbo.img first-entry.dts --entry 0
+ait dtb extract dtbo.img 0 first-entry.dtbo
 ```
+
+`dtb info` 读取魔数，自动识别裸 FDT 和 Android DT 表。`extract` 默认解码表条目的 zlib、gzip 或 LZ4 压缩，可用 `--raw` 读取原始条目。
 
 `dtb` 从固定版本的 `third_party/dtc` Git 子模块构建 DTC，构建时需要 C 编译器、Bison 和 Flex。运行时从私有临时目录调用内嵌程序，无需安装 `dtc`。支持 DTC 原生的 `/include/` 与 `/incbin/`。使用 C `#include` 或宏的内核 DTS 须先用相应源码树的预处理配置展开。反编译保留设备树内容，原源码的注释和格式无法从 DTB 恢复。
 

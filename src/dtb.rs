@@ -1,29 +1,31 @@
 use std::{
-    fs,
-    io::{Read, Write},
-    os::unix::fs::PermissionsExt,
+    io::{Read, Seek},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
-use anyhow::{Context, Result, ensure};
-use dtoolkit::{
-    fdt::Fdt,
-    model::{DeviceTree, overlay::OverlayApplier},
-};
+use anyhow::Result;
 
 use crate::files;
 
-const DTC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ait-dtc"));
+#[cfg(all(feature = "dtb", unix))]
+mod fdt;
+#[cfg(feature = "dtbo")]
+mod table;
+
+#[cfg(all(feature = "dtb", unix))]
+const FDT_MAGIC: u32 = 0xd00dfeed;
 
 #[derive(clap::Args)]
 pub struct Args {
     #[command(subcommand)]
-    command: DeviceTreeCommand,
+    command: Command,
 }
 
 #[derive(clap::Subcommand)]
-enum DeviceTreeCommand {
+enum Command {
+    /// Inspect a raw DTB/overlay or an Android DTB/DTBO table
+    Info { image: PathBuf },
+    #[cfg(all(feature = "dtb", unix))]
     /// Compile DTS source into a DTB or overlay
     Compile {
         source: PathBuf,
@@ -41,14 +43,20 @@ enum DeviceTreeCommand {
         #[arg(long)]
         sort: bool,
     },
-    /// Decompile a DTB or overlay into DTS source
+    #[cfg(all(feature = "dtb", unix))]
+    /// Decompile a raw DTB, an overlay, or an entry in an Android DT table
     Decompile {
         image: PathBuf,
         output: PathBuf,
         /// Sort nodes and properties
         #[arg(long)]
         sort: bool,
+        #[cfg(feature = "dtbo")]
+        /// Select the zero-based entry index from an Android DT table
+        #[arg(long)]
+        entry: Option<u32>,
     },
+    #[cfg(all(feature = "dtb", unix))]
     /// Apply one or more overlays to a base DTB in the supplied order
     Apply {
         base: PathBuf,
@@ -56,100 +64,82 @@ enum DeviceTreeCommand {
         #[arg(required = true)]
         overlays: Vec<PathBuf>,
     },
+    #[cfg(feature = "dtbo")]
+    /// Extract a single entry from an Android DT table
+    Extract {
+        image: PathBuf,
+        index: u32,
+        output: PathBuf,
+        /// Copy the stored entry bytes, including any compression
+        #[arg(long)]
+        raw: bool,
+    },
+    #[cfg(feature = "dtbo")]
+    /// Extract an Android DT table and stored entries into a new directory
+    Unpack { image: PathBuf, directory: PathBuf },
+    #[cfg(feature = "dtbo")]
+    /// Rebuild an Android DT table from an unpacked directory
+    Repack { directory: PathBuf, image: PathBuf },
 }
 
 pub fn run(args: Args) -> Result<()> {
     match args.command {
-        DeviceTreeCommand::Compile {
+        Command::Info { image } => info(&image),
+        #[cfg(all(feature = "dtb", unix))]
+        Command::Compile {
             source,
             output,
             includes,
             symbols,
             boot_cpu,
             sort,
-        } => execute(&source, &output, ["dts", "dtb"], |command| {
-            for directory in includes {
-                command.arg("-i").arg(directory);
-            }
-            if symbols {
-                command.arg("-@");
-            }
-            if let Some(cpu) = boot_cpu {
-                command.arg("-b").arg(cpu.to_string());
-            }
-            if sort {
-                command.arg("-s");
-            }
-        }),
-        DeviceTreeCommand::Decompile {
+        } => fdt::compile(&source, &output, &includes, symbols, boot_cpu, sort),
+        #[cfg(all(feature = "dtb", unix))]
+        Command::Decompile {
             image,
             output,
             sort,
-        } => execute(&image, &output, ["dtb", "dts"], |command| {
-            if sort {
-                command.arg("-s");
+            #[cfg(feature = "dtbo")]
+            entry,
+        } => {
+            #[cfg(feature = "dtbo")]
+            if let Some(index) = entry {
+                let mut temp = tempfile::NamedTempFile::new()?;
+                table::extract(&image, index, temp.as_file_mut(), false)?;
+                return fdt::decompile(temp.path(), &output, sort);
             }
-        }),
-        DeviceTreeCommand::Apply {
+            fdt::decompile(&image, &output, sort)
+        }
+        #[cfg(all(feature = "dtb", unix))]
+        Command::Apply {
             base,
             output,
             overlays,
-        } => apply(&base, &output, &overlays),
+        } => fdt::apply(&base, &output, &overlays),
+        #[cfg(feature = "dtbo")]
+        Command::Extract {
+            image,
+            index,
+            output,
+            raw,
+        } => files::write(&output, |output| table::extract(&image, index, output, raw)),
+        #[cfg(feature = "dtbo")]
+        Command::Unpack { image, directory } => table::unpack(&image, &directory),
+        #[cfg(feature = "dtbo")]
+        Command::Repack { directory, image } => table::repack(&directory, &image),
     }
 }
 
-fn apply(base: &Path, output: &Path, overlays: &[PathBuf]) -> Result<()> {
-    let mut bytes = Vec::new();
-    files::open(base)?.read_to_end(&mut bytes)?;
-    let base_tree = Fdt::new(&bytes).with_context(|| format!("parse {}", base.display()))?;
-    let boot_cpu = base_tree.boot_cpuid_phys();
-    let mut tree = DeviceTree::from_fdt(&base_tree);
-    let mut applier = OverlayApplier::new(&mut tree);
-    for overlay in overlays {
-        bytes.clear();
-        files::open(overlay)?.read_to_end(&mut bytes)?;
-        let overlay_tree =
-            Fdt::new(&bytes).with_context(|| format!("parse {}", overlay.display()))?;
-        applier
-            .apply_overlay(&overlay_tree)
-            .with_context(|| format!("apply {}", overlay.display()))?;
+fn info(path: &Path) -> Result<()> {
+    let mut input = files::open(path)?;
+    let mut magic = [0; 4];
+    input.read_exact(&mut magic)?;
+    input.rewind()?;
+    match u32::from_be_bytes(magic) {
+        #[cfg(all(feature = "dtb", unix))]
+        FDT_MAGIC => fdt::info(input),
+        #[cfg(feature = "dtbo")]
+        table::MAGIC => table::info(input),
+        _ => anyhow::bail!("unrecognized or disabled device tree format"),
     }
-    let mut result = tree.to_dtb();
-    // The model stores the node tree and reserve map. Keep the base header's boot CPU.
-    result[28..32].copy_from_slice(&boot_cpu.to_be_bytes());
-    files::write(output, |output| {
-        output.write_all(&result)?;
-        Ok(())
-    })
-}
-
-fn execute(
-    input: &Path,
-    output: &Path,
-    [from, to]: [&str; 2],
-    configure: impl FnOnce(&mut Command),
-) -> Result<()> {
-    let input = std::path::absolute(input)?;
-    files::open(&input)?;
-    files::write(output, |output| {
-        let directory = tempfile::Builder::new().prefix("ait-dtc-").tempdir()?;
-        let tool = directory.path().join("dtc");
-        fs::write(&tool, DTC)?;
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
-        let mut command = Command::new(&tool);
-        command.args(["-I", from, "-O", to, "-o", "-"]);
-        configure(&mut command);
-        let status = command
-            .arg("--")
-            .arg(&input)
-            .stdin(Stdio::null())
-            .stdout(output.try_clone()?)
-            .status()
-            .context("run embedded DTC")?;
-        ensure!(
-            status.success(),
-            "device tree conversion failed with {status}"
-        );
-        Ok(())
-    })
 }

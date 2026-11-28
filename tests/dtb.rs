@@ -175,3 +175,99 @@ fn dtb_applies_symbol_fixups_and_preserves_the_base_header() {
         phandle
     );
 }
+
+#[cfg(feature = "dtbo")]
+#[test]
+fn dtb_dispatches_android_tables_and_decompiles_compressed_entries() {
+    use std::io::Write;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ait"))
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    fs::write(
+        dir.join("sample.dts"),
+        r#"/dts-v1/; / { model = "fixture"; };"#,
+    )
+    .unwrap();
+    assert!(
+        run(&["dtb", "compile", "sample.dts", "sample.dtb"])
+            .status
+            .success()
+    );
+    let plain = fs::read(dir.join("sample.dtb")).unwrap();
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    zlib.write_all(&plain).unwrap();
+    let stored = zlib.finish().unwrap();
+    let mut table = Vec::new();
+    for word in [
+        0xd7b7ab1e,
+        64 + stored.len() as u32,
+        32,
+        32,
+        1,
+        32,
+        2048,
+        1,
+        stored.len() as u32,
+        64,
+        1,
+        0,
+        1,
+        0,
+        0,
+        0,
+    ] {
+        table.extend_from_slice(&word.to_be_bytes());
+    }
+    table.extend_from_slice(&stored);
+    fs::write(dir.join("table.img"), table).unwrap();
+
+    let info = run(&["dtb", "info", "sample.dtb"]);
+    assert!(String::from_utf8_lossy(&info.stdout).contains("FDT v17"));
+    for command in ["dtb", "dtbo"] {
+        let info = run(&[command, "info", "table.img"]);
+        assert!(String::from_utf8_lossy(&info.stdout).contains("1 entries"));
+    }
+    let out = run(&[
+        "dtb",
+        "decompile",
+        "table.img",
+        "decoded.dts",
+        "--entry",
+        "0",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        fs::read_to_string(dir.join("decoded.dts"))
+            .unwrap()
+            .contains("\"fixture\"")
+    );
+    assert!(
+        run(&["dtb", "extract", "table.img", "0", "extracted.dtb"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(dir.join("extracted.dtb")).unwrap(), plain);
+    assert!(
+        run(&["dtb", "extract", "table.img", "0", "raw.bin", "--raw"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(dir.join("raw.bin")).unwrap(), stored);
+    assert!(
+        !run(&["dtb", "extract", "table.img", "1", "outside.dtb"])
+            .status
+            .success()
+    );
+    assert!(!dir.join("outside.dtb").exists());
+}

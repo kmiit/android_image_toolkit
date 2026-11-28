@@ -6,10 +6,8 @@ mod avb;
 mod boot;
 #[cfg(feature = "compression")]
 mod compression;
-#[cfg(all(feature = "dtb", unix))]
+#[cfg(any(all(feature = "dtb", unix), feature = "dtbo"))]
 mod dtb;
-#[cfg(feature = "dtbo")]
-mod dtbo;
 #[cfg(all(feature = "erofs", unix))]
 mod erofs;
 #[cfg(all(feature = "ext4", unix))]
@@ -64,15 +62,13 @@ enum Tool {
     #[cfg(feature = "compression")]
     /// Compress or decompress Android image payloads
     Compression(compression::Args),
-    #[cfg(all(feature = "dtb", unix))]
-    /// Compile and decompile device trees
+    #[cfg(any(all(feature = "dtb", unix), feature = "dtbo"))]
+    #[cfg_attr(feature = "dtbo", command(visible_alias = "dtbo"))]
+    /// Work with device trees and Android DT tables
     Dtb(dtb::Args),
     #[cfg(feature = "sparse")]
     /// Inspect or convert Android sparse images
     Sparse(sparse::Args),
-    #[cfg(feature = "dtbo")]
-    /// Inspect, unpack, or repack Android DTB/DTBO tables
-    Dtbo(dtbo::Args),
     #[cfg(feature = "avb")]
     /// Inspect, extract, strip, or add Android Verified Boot footers
     Avb(avb::Args),
@@ -115,12 +111,10 @@ fn run() -> anyhow::Result<()> {
         Tool::Ramdisk(args) => ramdisk::run(args),
         #[cfg(feature = "compression")]
         Tool::Compression(args) => compression::run(args),
-        #[cfg(all(feature = "dtb", unix))]
+        #[cfg(any(all(feature = "dtb", unix), feature = "dtbo"))]
         Tool::Dtb(args) => dtb::run(args),
         #[cfg(feature = "sparse")]
         Tool::Sparse(args) => sparse::run(args),
-        #[cfg(feature = "dtbo")]
-        Tool::Dtbo(args) => dtbo::run(args),
         #[cfg(feature = "avb")]
         Tool::Avb(args) => avb::run(args),
         #[cfg(feature = "payload")]
