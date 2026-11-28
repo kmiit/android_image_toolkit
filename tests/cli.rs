@@ -1,4 +1,4 @@
-#![cfg(any(feature = "boot", feature = "sparse", all(feature = "ramdisk", unix)))]
+#![cfg(any(feature = "boot", feature = "sparse", feature = "ramdisk"))]
 
 use std::{
     fs,
@@ -158,6 +158,47 @@ fn ramdisk_coalesces_repeated_directories_and_rejects_type_conflicts() {
             .success()
     );
     assert!(!dir.join("conflict").exists());
+}
+
+#[cfg(feature = "ramdisk")]
+#[test]
+fn ramdisk_applies_canned_ownership_and_manual_permissions() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::create_dir_all(dir.join("tree/bin")).unwrap();
+    fs::write(dir.join("tree/bin/task"), b"script").unwrap();
+    fs::write(dir.join("fs_config"), "bin/task 123 456 0770\n").unwrap();
+    fs::write(
+        dir.join("override.json"),
+        r#"{"bin/task":{"mode":"0750","gid":789}}"#,
+    )
+    .unwrap();
+    succeeds(
+        dir,
+        &[
+            "ramdisk",
+            "pack",
+            "tree",
+            "ramdisk",
+            "--tree",
+            "--fs-config",
+            "fs_config",
+            "--metadata-overrides",
+            "override.json",
+        ],
+    );
+    succeeds(dir, &["ramdisk", "unpack", "ramdisk", "out", "--portable"]);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("out/metadata.json")).unwrap()).unwrap();
+    let file = manifest["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "bin/task")
+        .unwrap();
+    assert_eq!(file["mode"], 0o100750);
+    assert_eq!(file["uid"], 123);
+    assert_eq!(file["gid"], 789);
 }
 
 #[cfg(feature = "boot")]

@@ -30,6 +30,8 @@ mod files;
 mod fs_workspace;
 #[cfg(any(feature = "avb", feature = "boot", feature = "dtbo"))]
 mod image;
+#[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
+mod metadata_policy;
 #[cfg(feature = "payload")]
 mod payload;
 #[cfg(feature = "ramdisk")]

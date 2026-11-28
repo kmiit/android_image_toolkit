@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     files,
+    metadata_policy::{self, Permissions, Policy},
     workspace_host::{self, Layout},
 };
 
@@ -23,6 +24,24 @@ pub const SOCKET: u16 = 0o140000;
 
 const MASK: u16 = 0o170000;
 const SELINUX: &str = "security.selinux";
+const CAPABILITY: &str = "security.capability";
+
+#[derive(clap::Args)]
+pub struct PackMetadata {
+    #[command(flatten)]
+    ownership: metadata_policy::Options,
+    /// Android text file_contexts for labelling new entries (repeatable)
+    #[arg(long)]
+    file_contexts: Vec<PathBuf>,
+}
+
+impl PackMetadata {
+    pub fn load(&self) -> Result<Policy> {
+        let mut policy = Policy::load(&self.ownership)?;
+        policy.add_contexts(&self.file_contexts)?;
+        Ok(policy)
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
@@ -243,7 +262,7 @@ pub struct Tree {
 }
 
 impl Tree {
-    pub fn read(workspace: &Path) -> Result<Self> {
+    pub fn read(workspace: &Path, policy: &Policy) -> Result<Self> {
         let input = BufReader::new(files::open(&workspace.join("metadata.json"))?);
         let Manifest {
             volume,
@@ -256,7 +275,6 @@ impl Tree {
             "workspace root is not a directory"
         );
         ensure!(entries.contains_key(""), "missing root metadata entry");
-        let labelled = entries.values().any(|e| e.xattrs.contains_key(SELINUX));
         let mut host = BTreeMap::new();
         list_host(&root, "", &mut host)?;
         let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
@@ -275,7 +293,8 @@ impl Tree {
                 matches!(kind, DIR | REG | LINK),
                 "unsupported host node {path:?}"
             );
-            let entry = match manifest_entry {
+            let new = manifest_entry.is_none();
+            let mut entry = match manifest_entry {
                 Some(entry) => {
                     ensure!(
                         entry.kind() == kind,
@@ -284,22 +303,35 @@ impl Tree {
                     entry
                 }
                 None => {
-                    ensure!(
-                        !labelled,
-                        "missing metadata for {path:?}; add its security.selinux label explicitly"
-                    );
                     let (mtime, mtime_nsec) = workspace_host::mtime(&metadata)?;
+                    let permissions = Permissions::new_entry(&path, mode);
+                    let mut xattrs = BTreeMap::new();
+                    let mut ancestor = split_path(&path).0;
+                    loop {
+                        if let Some(label) = nodes
+                            .get(ancestor)
+                            .and_then(|node| node.entry.xattrs.get(SELINUX))
+                        {
+                            xattrs.insert(SELINUX.into(), label.clone());
+                            break;
+                        }
+                        if ancestor.is_empty() {
+                            break;
+                        }
+                        ancestor = split_path(ancestor).0;
+                    }
                     Entry {
-                        mode,
-                        uid: 0,
-                        gid: 0,
+                        mode: permissions.mode,
+                        uid: permissions.uid,
+                        gid: permissions.gid,
                         mtime,
                         mtime_nsec,
                         device: None,
-                        xattrs: BTreeMap::new(),
+                        xattrs,
                     }
                 }
             };
+            apply_policy(policy, &path, &mut entry, new)?;
             let mut hardlink = None;
             if matches!(kind, REG | LINK)
                 && let Some(key) = layout.link_key(&path, &metadata)
@@ -337,7 +369,7 @@ impl Tree {
             );
         }
 
-        for (path, entry) in entries {
+        for (path, mut entry) in entries {
             if !matches!(entry.kind(), BLOCK | CHAR | FIFO | SOCKET) {
                 continue;
             }
@@ -356,6 +388,7 @@ impl Tree {
                     node.entry.kind() == DIR,
                     "special file parent is not a directory for {path:?}"
                 );
+                apply_policy(policy, &path, &mut entry, false)?;
                 nodes.insert(
                     path,
                     Node {
@@ -366,6 +399,7 @@ impl Tree {
                 );
             }
         }
+        policy.check_overrides(nodes.keys().map(String::as_str))?;
         Ok(Self {
             root,
             volume,
@@ -419,6 +453,53 @@ impl Tree {
         }
         Ok(())
     }
+}
+
+fn apply_policy(policy: &Policy, path: &str, entry: &mut Entry, new: bool) -> Result<()> {
+    let resolved = policy
+        .resolve(
+            path,
+            Permissions {
+                mode: entry.mode,
+                uid: entry.uid,
+                gid: entry.gid,
+            },
+            new,
+        )
+        .with_context(|| format!("metadata for {path:?}"))?;
+    entry.mode = resolved.permissions.mode;
+    entry.uid = resolved.permissions.uid;
+    entry.gid = resolved.permissions.gid;
+    if let Some(label) = resolved.label {
+        if label.is_empty() || label == "<<none>>" {
+            entry.xattrs.remove(SELINUX);
+        } else {
+            entry
+                .xattrs
+                .insert(SELINUX.to_owned(), Attr::Text(format!("{label}\0")));
+        }
+    }
+    if let Some(capabilities) = resolved.capabilities {
+        if capabilities == 0 {
+            entry.xattrs.remove(CAPABILITY);
+        } else {
+            // Linux VFS_CAP_REVISION_2 with an effective permitted mask.
+            let xattr = [
+                0x0200_0001,
+                capabilities as u32,
+                0,
+                (capabilities >> 32) as u32,
+                0,
+            ]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+            entry
+                .xattrs
+                .insert(CAPABILITY.to_owned(), Attr::Bytes(xattr));
+        }
+    }
+    Ok(())
 }
 
 pub fn split_path(path: &str) -> (&str, &str) {

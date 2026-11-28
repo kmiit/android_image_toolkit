@@ -19,7 +19,9 @@ use fs_ext4::{
 
 use crate::{
     files,
-    fs_workspace::{self, BLOCK, CHAR, DIR, Entry, Image, LINK, REG, Stat, Tree, Volume},
+    fs_workspace::{
+        self, BLOCK, CHAR, DIR, Entry, Image, LINK, PackMetadata, REG, Stat, Tree, Volume,
+    },
 };
 
 const ROOT_INODE: u32 = 2;
@@ -47,6 +49,8 @@ enum Command {
         /// Filesystem size in bytes. Defaults to the original filesystem size.
         #[arg(long)]
         size: Option<u64>,
+        #[command(flatten)]
+        metadata: PackMetadata,
     },
 }
 
@@ -61,7 +65,8 @@ pub fn run(args: Args) -> Result<()> {
             workspace,
             image,
             size,
-        } => pack(&workspace, &image, size),
+            metadata,
+        } => pack(&workspace, &image, size, &metadata),
     }
 }
 
@@ -153,8 +158,8 @@ fn device_numbers(inode: &Inode) -> Option<(u32, u32)> {
     }
 }
 
-fn pack(workspace: &Path, path: &Path, size: Option<u64>) -> Result<()> {
-    let tree = Tree::read(workspace)?;
+fn pack(workspace: &Path, path: &Path, size: Option<u64>, metadata: &PackMetadata) -> Result<()> {
+    let tree = Tree::read(workspace, &metadata.load()?)?;
     let block = u32::try_from(tree.volume.block_size).context("ext4 block size is out of range")?;
     let size = size.unwrap_or(tree.volume.image_size);
     ensure!(

@@ -14,8 +14,8 @@ compression = ["dep:flate2", "dep:lz4_flex", "dep:lzma-rust2", "dep:tempfile"]
 sparse = ["dep:crc32fast", "dep:lp-sparse-rs", "dep:tempfile", "dep:zerocopy"]
 dtb = ["dep:cc", "dep:dtoolkit", "dep:tempfile"]
 dtbo = ["dep:flate2", "dep:lz4_flex", "dep:tempfile"]
-erofs = ["dep:crc32c", "dep:rust-fs-erofs", "dep:rust-fs-core", "dep:serde", "dep:serde_json", "dep:tempfile"]
-ext4 = ["dep:rust-fs-ext4", "dep:serde", "dep:serde_json", "dep:tempfile"]
+erofs = ["dep:crc32c", "dep:pcre2", "dep:rust-fs-erofs", "dep:rust-fs-core", "dep:serde", "dep:serde_json", "dep:tempfile"]
+ext4 = ["dep:pcre2", "dep:rust-fs-ext4", "dep:serde", "dep:serde_json", "dep:tempfile"]
 payload = ["dep:unpayload"]
 payload-pack = ["payload", "dep:base64", "dep:prost", "dep:sha2", "dep:tempfile", "dep:zip"]
 super = ["dep:liblp-rs", "dep:lp-sparse-rs", "dep:rayon"]
@@ -37,6 +37,7 @@ liblp-rs = { version = "0.2", optional = true }
 lp-sparse-rs = { version = "0.2", optional = true }
 lz4_flex = { version = "0.14.2", optional = true }
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "encoder", "xz"], optional = true }
+pcre2 = { version = "0.2.11", optional = true }
 prost = { version = "0.14", optional = true }
 rayon = { version = "1.12", optional = true }
 rust-fs-core = { version = "0.5.1", optional = true }

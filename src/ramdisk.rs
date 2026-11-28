@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     compression::{self, Format},
     files,
+    metadata_policy::{self, Permissions, Policy},
     workspace_host::{self, Layout},
 };
 
@@ -48,6 +49,8 @@ enum Command {
         /// Override the workspace compression format
         #[arg(long, value_enum)]
         format: Option<Format>,
+        #[command(flatten)]
+        metadata: metadata_policy::Options,
     },
 }
 
@@ -88,7 +91,14 @@ pub fn run(args: Args) -> Result<()> {
             archive,
             tree,
             format,
-        } => pack(&directory, &archive, tree, format),
+            metadata,
+        } => pack(
+            &directory,
+            &archive,
+            tree,
+            format,
+            &Policy::load(&metadata)?,
+        ),
     }
 }
 
@@ -437,7 +447,13 @@ fn collect_tree(
     Ok(())
 }
 
-fn pack(directory: &Path, archive: &Path, tree: bool, format: Option<Format>) -> Result<()> {
+fn pack(
+    directory: &Path,
+    archive: &Path,
+    tree: bool,
+    format: Option<Format>,
+    policy: &Policy,
+) -> Result<()> {
     let (root, manifest) = if tree {
         (
             directory.to_owned(),
@@ -490,9 +506,11 @@ fn pack(directory: &Path, archive: &Path, tree: bool, format: Option<Format>) ->
                 entry.path
             );
             entry.mode = (entry.mode & !S_IFMT) | kind;
+            apply_policy(policy, &mut entry, false)?;
             entries.push((entry, Some(meta)));
         } else if is_special(entry.kind()) {
             parents_exist(&root, &entry.path)?;
+            apply_policy(policy, &mut entry, false)?;
             entries.push((entry, None));
         }
     }
@@ -502,19 +520,33 @@ fn pack(directory: &Path, archive: &Path, tree: bool, format: Option<Format>) ->
             path != TRAILER && matches!(mode & S_IFMT, S_IFDIR | S_IFLNK | S_IFREG),
             "unsupported ramdisk file {path:?}"
         );
-        let entry = Entry {
+        let permissions = Permissions::new_entry(&path, mode as u16);
+        let mut entry = Entry {
             path,
-            mode,
-            uid: 0,
-            gid: 0,
+            mode: if tree && cfg!(unix) {
+                mode
+            } else {
+                u32::from(permissions.mode)
+            },
+            uid: permissions.uid,
+            gid: permissions.gid,
             mtime: workspace_host::mtime(&meta)?
                 .0
                 .clamp(0, i64::from(u32::MAX)) as u32,
             rdev_major: 0,
             rdev_minor: 0,
         };
+        apply_policy(policy, &mut entry, true)?;
         entries.push((entry, Some(meta)));
     }
+    policy.check_overrides(entries.iter().map(|(entry, _)| {
+        if entry.path == "." {
+            ""
+        } else {
+            entry.path.as_str()
+        }
+    }))?;
+
     // Keep parent directories ahead of children even when the tree gained new paths.
     entries.sort_by(|(left, _), (right, _)| left.path.cmp(&right.path));
     let format = format.unwrap_or(manifest.format);
@@ -527,6 +559,30 @@ fn pack(directory: &Path, archive: &Path, tree: bool, format: Option<Format>) ->
         plain.rewind()?;
         compression::compress(format, &mut BufReader::new(plain), output)
     })
+}
+
+fn apply_policy(policy: &Policy, entry: &mut Entry, new: bool) -> Result<()> {
+    let path = if entry.path == "." { "" } else { &entry.path };
+    let resolved = policy
+        .resolve(
+            path,
+            Permissions {
+                mode: entry.mode as u16,
+                uid: entry.uid,
+                gid: entry.gid,
+            },
+            new,
+        )
+        .with_context(|| format!("metadata for {:?}", entry.path))?;
+    ensure!(
+        resolved.label.is_none() && resolved.capabilities.unwrap_or(0) == 0,
+        "CPIO newc cannot store SELinux labels or file capabilities for {:?}",
+        entry.path
+    );
+    entry.mode = u32::from(resolved.permissions.mode);
+    entry.uid = resolved.permissions.uid;
+    entry.gid = resolved.permissions.gid;
+    Ok(())
 }
 
 fn parents_exist(root: &Path, entry: &str) -> Result<()> {

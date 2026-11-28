@@ -16,7 +16,9 @@ use fs_erofs::{
 
 use crate::{
     files,
-    fs_workspace::{self, BLOCK, CHAR, DIR, Entry, Image, LINK, REG, Stat, Tree, Volume},
+    fs_workspace::{
+        self, BLOCK, CHAR, DIR, Entry, Image, LINK, PackMetadata, REG, Stat, Tree, Volume,
+    },
 };
 
 #[derive(clap::Args)]
@@ -42,6 +44,8 @@ enum Command {
         /// Compress file data using LZ4HC
         #[arg(long)]
         lz4hc: bool,
+        #[command(flatten)]
+        metadata: PackMetadata,
     },
 }
 
@@ -56,7 +60,8 @@ pub fn run(args: Args) -> Result<()> {
             workspace,
             image,
             lz4hc,
-        } => pack(&workspace, &image, lz4hc),
+            metadata,
+        } => pack(&workspace, &image, lz4hc, &metadata),
     }
 }
 
@@ -118,8 +123,8 @@ impl Image for Filesystem {
     }
 }
 
-fn pack(workspace: &Path, path: &Path, lz4hc: bool) -> Result<()> {
-    let tree = Tree::read(workspace)?;
+fn pack(workspace: &Path, path: &Path, lz4hc: bool, metadata: &PackMetadata) -> Result<()> {
+    let tree = Tree::read(workspace, &metadata.load()?)?;
     let block = tree.volume.block_size;
     ensure!(
         block.is_power_of_two() && (512..=65536).contains(&block),

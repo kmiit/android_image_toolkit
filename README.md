@@ -165,7 +165,32 @@ ait ext4 unpack vendor.img vendor-work
 ait ext4 pack vendor-work vendor-new.img
 ```
 
-`metadata.json` 保存每个路径的所有者、权限、时间戳、设备号及扩展属性。空路径代表根目录。`security.selinux` 按原始字节保存，包括已有的末尾 NUL，无需宿主系统启用 SELinux。带标签的工作目录新增文件后，须为新路径在元数据中填写对应标签。打包会回读镜像并核对每个路径的 SELinux 标签，校验通过后才写出结果。
+`metadata.json` 保存每个路径的所有者、权限、时间戳、设备号及扩展属性。空路径代表根目录。`security.selinux` 按原始字节保存，包括已有的末尾 NUL，无需宿主系统启用 SELinux。打包会回读镜像并核对每个路径的 SELinux 标签，校验通过后才写出结果。
+
+已有条目默认从 `metadata.json` 取值。新增条目默认使用 UID/GID `0:0`，目录和可执行文件为 `0755`，普通文件为 `0644`，软链接为 `0777`。ext4 和 EROFS 会为新路径继承最近的父目录标签，也可以用 Android 文本规则按路径和文件类型匹配。
+
+```sh
+ait erofs pack vendor-work vendor-new.img --lz4hc --mount-point /vendor \
+  --fs-config vendor_filesystem_config.txt --file-contexts vendor_file_contexts \
+  --metadata-overrides overrides.json
+```
+
+`--fs-config` 接受 Android 的 `路径 UID GID 八进制权限 [capabilities=0x掩码]`，也可在路径末尾用 `*` 匹配前缀。`--file-contexts` 可以重复传入，读取文本版规则，精确路径优先，其他规则按提供顺序从后向前匹配。规则中的 `<<none>>` 表示清除标签。`--mount-point` 默认是 `/`。
+
+可直接编辑 `metadata.json`，也可用 `--metadata-overrides` 覆盖指定的新旧条目。例如把以下内容保存为 `overrides.json`。键是工作区内的相对路径，空字符串表示根目录，`selabel` 设为空字符串会清除标签。
+
+```json
+{
+  "bin/my-tool": {
+    "mode": "0750",
+    "uid": 0,
+    "gid": 2000,
+    "selabel": "u:object_r:vendor_file:s0"
+  }
+}
+```
+
+`ramdisk pack` 同样支持权限和所有者规则。CPIO newc 的权限、UID/GID 和设备号直接写入归档，SELinux 标签由 Android 启动时的策略设置。
 
 两个工具都接收 raw 镜像。对于 Android sparse 镜像，先执行 `sparse to-raw`。ext4 打包默认沿用原文件系统大小，可用 `--size` 指定字节数，输出为重新创建的无日志 ext4 文件系统。文件路径及扩展属性名称须为 UTF-8，EROFS 打包时符号链接目标也须为 UTF-8。
 

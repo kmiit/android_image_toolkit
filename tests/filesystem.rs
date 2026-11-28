@@ -78,13 +78,81 @@ fn round_trip(tool: &str, pack_args: &[&str]) {
     assert_eq!(fs::read(path.join("result/root/hard")).unwrap(), data);
     assert_eq!(result["volume"]["name"], manifest["volume"]["name"]);
 
-    fs::write(path.join("work/root/unlabelled"), b"missing metadata").unwrap();
-    assert!(
-        !run(&["pack", "work", "must-not-exist.img"])
-            .status
-            .success()
+    fs::write(path.join("work/root/inherit"), b"inherited label").unwrap();
+    fs::create_dir(path.join("work/root/bin")).unwrap();
+    for name in ["automatic", "manual", "clear", "pcre9"] {
+        fs::write(path.join("work/root/bin").join(name), b"new data").unwrap();
+    }
+    fs::write(
+        path.join("fs_config"),
+        "vendor/bin/* 0 2000 755\nvendor/bin/automatic 1000 1001 0750 capabilities=0x2\n",
+    )
+    .unwrap();
+    fs::write(
+        path.join("file_contexts"),
+        "/vendor/bin/automatic -- u:object_r:exact_exec:s0\n/vendor/bin(/.*)? u:object_r:bin_file:s0\n/vendor/bin/pcre[0-9:[a-f]+ u:object_r:pcre_exec:s0\n",
+    ).unwrap();
+    fs::write(
+        path.join("overrides.json"),
+        r#"{"bin/manual":{"mode":"0710","uid":123,"gid":456,"selabel":"u:object_r:manual_exec:s0"},"bin/clear":{"selabel":""}}"#,
+    ).unwrap();
+    let pack = run(&[
+        "pack",
+        "work",
+        "with-new.img",
+        "--mount-point",
+        "/vendor",
+        "--file-contexts",
+        "file_contexts",
+        "--fs-config",
+        "fs_config",
+        "--metadata-overrides",
+        "overrides.json",
+    ]);
+    assert!(pack.status.success(), "{pack:?}");
+    let unpack = run(&["unpack", "with-new.img", "with-new"]);
+    assert!(unpack.status.success(), "{unpack:?}");
+    let metadata: Value =
+        serde_json::from_slice(&fs::read(path.join("with-new/metadata.json")).unwrap()).unwrap();
+    let entries = &metadata["entries"];
+    assert_eq!(entries["app"], manifest["entries"]["app"]);
+    assert_eq!(
+        entries["inherit"]["xattrs"]["security.selinux"],
+        manifest["entries"][""]["xattrs"]["security.selinux"],
     );
-    assert!(!path.join("must-not-exist.img").exists());
+    let auto = &entries["bin/automatic"];
+    assert_eq!(auto["mode"], 0o100750);
+    assert_eq!(auto["uid"], 1000);
+    assert_eq!(auto["gid"], 1001);
+    assert_eq!(
+        auto["xattrs"]["security.selinux"],
+        "u:object_r:exact_exec:s0\0"
+    );
+    let capability = auto["xattrs"]["security.capability"]
+        .as_str()
+        .unwrap()
+        .as_bytes();
+    assert_eq!(
+        capability,
+        &[1, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+    let manual = &entries["bin/manual"];
+    assert_eq!(manual["mode"], 0o100710);
+    assert_eq!(manual["uid"], 123);
+    assert_eq!(manual["gid"], 456);
+    assert_eq!(
+        manual["xattrs"]["security.selinux"],
+        "u:object_r:manual_exec:s0\0"
+    );
+    assert!(
+        entries["bin/clear"]["xattrs"]
+            .get("security.selinux")
+            .is_none()
+    );
+    assert_eq!(
+        entries["bin/pcre9"]["xattrs"]["security.selinux"],
+        "u:object_r:pcre_exec:s0\0",
+    );
 }
 
 #[test]
