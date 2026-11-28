@@ -1,8 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs,
     io::Read,
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -35,7 +33,13 @@ pub struct Args {
 #[derive(clap::Subcommand)]
 enum Command {
     /// Extract a raw ext4 image and its filesystem metadata
-    Unpack { image: PathBuf, workspace: PathBuf },
+    Unpack {
+        image: PathBuf,
+        workspace: PathBuf,
+        /// Use files for symlink targets and record hardlink groups in metadata
+        #[arg(long)]
+        portable: bool,
+    },
     /// Build a raw ext4 image from an unpacked workspace
     Pack {
         workspace: PathBuf,
@@ -48,7 +52,11 @@ enum Command {
 
 pub fn run(args: Args) -> Result<()> {
     match args.command {
-        Command::Unpack { image, workspace } => unpack(&image, &workspace),
+        Command::Unpack {
+            image,
+            workspace,
+            portable,
+        } => unpack(&image, &workspace, portable),
         Command::Pack {
             workspace,
             image,
@@ -71,7 +79,7 @@ fn open(path: &Path) -> Result<Filesystem> {
     Ok(image)
 }
 
-fn unpack(path: &Path, workspace: &Path) -> Result<()> {
+fn unpack(path: &Path, workspace: &Path, portable: bool) -> Result<()> {
     let image = open(path)?;
     let sb = &image.sb;
     let volume = Volume {
@@ -83,7 +91,7 @@ fn unpack(path: &Path, workspace: &Path) -> Result<()> {
         uuid: sb.uuid,
         name: sb.volume_name.clone(),
     };
-    fs_workspace::unpack(&image, volume, workspace)
+    fs_workspace::unpack(&image, volume, workspace, portable)
 }
 
 impl Image for Filesystem {
@@ -266,10 +274,7 @@ fn populate(image: &Filesystem, tree: &Tree) -> Result<()> {
                     }
                     inode
                 }
-                LINK => {
-                    let target = fs::read_link(tree.root.join(path))?;
-                    image.apply_symlink_at(parent, name, target.as_os_str().as_bytes())?
-                }
+                LINK => image.apply_symlink_at(parent, name, &tree.link_target(path)?)?,
                 _ => {
                     let (major, minor) = if matches!(node.entry.kind(), BLOCK | CHAR) {
                         node.entry.device.context("missing ext4 device numbers")?

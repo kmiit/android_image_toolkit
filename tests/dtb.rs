@@ -1,4 +1,4 @@
-#![cfg(all(feature = "dtb", unix))]
+#![cfg(feature = "dtb")]
 
 use std::{fs, process::Command};
 

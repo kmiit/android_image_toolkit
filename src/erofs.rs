@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::File,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -28,7 +28,13 @@ pub struct Args {
 #[derive(clap::Subcommand)]
 enum Command {
     /// Extract a raw EROFS image and its filesystem metadata
-    Unpack { image: PathBuf, workspace: PathBuf },
+    Unpack {
+        image: PathBuf,
+        workspace: PathBuf,
+        /// Use files for symlink targets and record hardlink groups in metadata
+        #[arg(long)]
+        portable: bool,
+    },
     /// Build a raw EROFS image from an unpacked workspace
     Pack {
         workspace: PathBuf,
@@ -41,7 +47,11 @@ enum Command {
 
 pub fn run(args: Args) -> Result<()> {
     match args.command {
-        Command::Unpack { image, workspace } => unpack(&image, &workspace),
+        Command::Unpack {
+            image,
+            workspace,
+            portable,
+        } => unpack(&image, &workspace, portable),
         Command::Pack {
             workspace,
             image,
@@ -58,7 +68,7 @@ fn open(path: &Path) -> Result<Filesystem> {
     Filesystem::open(Arc::new(FileDevice::open(path)?)).context("open EROFS image")
 }
 
-fn unpack(path: &Path, workspace: &Path) -> Result<()> {
+fn unpack(path: &Path, workspace: &Path, portable: bool) -> Result<()> {
     let image = open(path)?;
     let sb = image.superblock();
     let volume = Volume {
@@ -67,7 +77,7 @@ fn unpack(path: &Path, workspace: &Path) -> Result<()> {
         uuid: sb.uuid,
         name: sb.volume_name_str().to_owned(),
     };
-    fs_workspace::unpack(&image, volume, workspace)
+    fs_workspace::unpack(&image, volume, workspace, portable)
 }
 
 impl Image for Filesystem {
@@ -201,10 +211,8 @@ fn make_node(
             }
         }
         LINK => {
-            let target = fs::read_link(tree.root.join(path))?
-                .into_os_string()
-                .into_string()
-                .map_err(|_| anyhow::anyhow!("non-UTF-8 symlink target on {path:?}"))?;
+            let target = String::from_utf8(tree.link_target(path)?)
+                .with_context(|| format!("non-UTF-8 symlink target on {path:?}"))?;
             Node::Symlink {
                 mode,
                 target,

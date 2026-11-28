@@ -1,7 +1,6 @@
 use std::{
     fs::{self, File},
     io::{Read, Write},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -11,8 +10,14 @@ use dtoolkit::{Node, fdt::Fdt};
 
 use crate::files;
 
+#[cfg(not(windows))]
 const DTC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ait-dtc"));
+#[cfg(not(windows))]
 const FDTOVERLAY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ait-fdtoverlay"));
+#[cfg(windows)]
+const DTC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ait-dtc.exe"));
+#[cfg(windows)]
+const FDTOVERLAY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ait-fdtoverlay.exe"));
 
 struct Blob<'a> {
     data: &'a [u8],
@@ -168,7 +173,7 @@ pub(super) fn compile(
 ) -> Result<()> {
     execute(input, output, ["dts", "dtb"], |command| {
         for directory in includes {
-            command.arg("-i").arg(directory);
+            command.arg("-i").arg(tool_path(directory));
         }
         if symbols {
             command.arg("-@");
@@ -206,7 +211,10 @@ pub(super) fn apply(
         let base_path = directory.path().join("base.dtb");
         fs::write(&base_path, base[0].data)?;
         let mut command = embedded_command(directory.path(), "fdtoverlay", FDTOVERLAY)?;
-        command.arg("-i").arg(base_path).args(["-o", "-", "--"]);
+        command
+            .arg("-i")
+            .arg(tool_path(&base_path))
+            .args(["-o", "-", "--"]);
         let mut sources = Vec::new();
         for (index, overlay) in overlays.enumerate() {
             let (path, bytes) = overlay?;
@@ -217,7 +225,7 @@ pub(super) fn apply(
             );
             let temporary = directory.path().join(format!("overlay-{index}.dtbo"));
             fs::write(&temporary, trees[0].data)?;
-            command.arg(temporary);
+            command.arg(tool_path(&temporary));
             sources.push(path);
         }
         let status = command
@@ -235,9 +243,23 @@ pub(super) fn apply(
 
 fn embedded_command(directory: &Path, name: &str, binary: &[u8]) -> Result<Command> {
     let tool = directory.join(name);
+    #[cfg(windows)]
+    let tool = tool.with_extension("exe");
     fs::write(&tool, binary)?;
-    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+    }
     Ok(Command::new(tool))
+}
+
+fn tool_path(path: &Path) -> std::borrow::Cow<'_, std::ffi::OsStr> {
+    #[cfg(windows)]
+    if let Some(path) = path.to_str() {
+        return std::borrow::Cow::Owned(path.replace('\\', "/").into());
+    }
+    std::borrow::Cow::Borrowed(path.as_os_str())
 }
 
 fn execute(
@@ -255,7 +277,7 @@ fn execute(
         configure(&mut command);
         let status = command
             .arg("--")
-            .arg(&input)
+            .arg(tool_path(&input))
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)
             .status()

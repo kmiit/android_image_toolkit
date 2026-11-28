@@ -13,7 +13,13 @@ cargo build --release --locked
 cargo build --release --locked --no-default-features --features boot,sparse
 ```
 
-默认构建包含下表的全部工具。每个 feature 都可以单独选择。启用 `ramdisk` 会同时启用 `compression`，并要求 Unix 主机。
+默认构建包含下表的全部工具。每个 feature 都可以单独选择。启用 `ramdisk` 会同时启用 `compression`。
+
+Windows 可使用 Rust 的 `x86_64-pc-windows-gnu` 目标构建默认功能。`dtb` 需要 MinGW C 编译器、`windres`、Bison 和 Flex。Windows 下仍将 DTC 和 `fdtoverlay` 内嵌进 `ait.exe`。
+
+```sh
+cargo build --release --locked --target x86_64-pc-windows-gnu
+```
 
 | Cargo feature | 子命令 | 支持范围 |
 | --- | --- | --- |
@@ -47,6 +53,8 @@ ait boot repack split init_boot-new.img
 ```
 
 `ramdisk unpack` 将文件放在 `root/`，将 UID、GID、mode、mtime 和设备号保存在 `metadata.json`。修改归档权限或所有者时编辑该文件。设备节点等特殊条目只记录在元数据中，从中删除对应条目即可移除。归档路径须为 UTF-8。重复的目录记录合并为一个目录，以最后一条记录为准。其他条目须使用唯一路径。
+
+`ramdisk`、`ext4` 和 `erofs` 在 Windows 上默认使用可移植工作区，Unix 上可用 `unpack --portable` 生成同样的布局。软链接作为包含目标路径的普通文件，打包时按元数据还原。硬链接的文件内容分开存储，`metadata.json` 中的 `hardlinks` 记录同一 inode 的路径组。需要解除硬链接时，在元数据里删掉要独立的路径关联。解包到 Windows 的路径需要可由宿主文件系统表示。
 
 `ramdisk pack` 默认沿用解包时检测到的压缩格式，可用 `--format` 覆盖。也可以直接从普通目录打包，例如 `ait ramdisk pack ./root ramdisk.cpio --tree --format raw`。
 

@@ -1,12 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    ffi::OsStr,
     fs::{self, File, Metadata},
     io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, symlink},
-    },
     path::{Path, PathBuf},
 };
 
@@ -20,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     compression::{self, Format},
     files,
+    workspace_host::{self, Layout},
 };
 
 const TRAILER: &str = "TRAILER!!!";
@@ -38,6 +34,9 @@ enum Command {
     Unpack {
         archive: PathBuf,
         directory: PathBuf,
+        /// Use files for symlink targets and record hardlink groups in metadata
+        #[arg(long)]
+        portable: bool,
     },
     /// Build an archive from an unpacked workspace or a directory tree
     Pack {
@@ -57,17 +56,29 @@ pub fn run(args: Args) -> Result<()> {
         Command::Info { archive } => {
             let (mut input, format) = decoded(&archive)?;
             println!("Compression: {}", format.name());
-            scan(&mut input, None)?;
+            scan(&mut input, None, &mut Layout::default())?;
             Ok(())
         }
-        Command::Unpack { archive, directory } => {
+        Command::Unpack {
+            archive,
+            directory,
+            portable,
+        } => {
             let (mut input, format) = decoded(&archive)?;
             files::directory(&directory, |directory| {
                 let root = directory.join("root");
                 fs::create_dir(&root)?;
-                let entries = scan(&mut input, Some(&root))?;
+                let mut layout = Layout::for_unpack(portable);
+                let entries = scan(&mut input, Some(&root), &mut layout)?;
                 let mut metadata = File::create_new(directory.join("metadata.json"))?;
-                serde_json::to_writer_pretty(&mut metadata, &Manifest { format, entries })?;
+                serde_json::to_writer_pretty(
+                    &mut metadata,
+                    &Manifest {
+                        format,
+                        entries,
+                        layout,
+                    },
+                )?;
                 metadata.write_all(b"\n")?;
                 Ok(())
             })
@@ -85,6 +96,8 @@ pub fn run(args: Args) -> Result<()> {
 struct Manifest {
     format: Format,
     entries: Vec<Entry>,
+    #[serde(flatten)]
+    layout: Layout,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -224,7 +237,8 @@ struct HardLinks {
 
 type ArchiveLinks = HashMap<(u32, u32, u32), HardLinks>;
 
-fn finish_links(groups: &mut ArchiveLinks) -> Result<()> {
+fn finish_links(groups: &mut ArchiveLinks, root: Option<&Path>, layout: &mut Layout) -> Result<()> {
+    let Some(root) = root else { return Ok(()) };
     for (_, group) in groups.drain() {
         let source = group.data_at.unwrap_or(0);
         if group.data_at.is_none() {
@@ -232,7 +246,7 @@ fn finish_links(groups: &mut ArchiveLinks) -> Result<()> {
         }
         for (index, path) in group.paths.iter().enumerate() {
             if index != source {
-                fs::hard_link(&group.paths[source], path)?;
+                layout.make_hardlink(root, &group.paths[source], path)?;
             }
         }
     }
@@ -264,7 +278,7 @@ fn is_special(kind: u32) -> bool {
     matches!(kind, S_IFBLK | S_IFCHR | S_IFIFO | S_IFSOCK)
 }
 
-fn scan(input: &mut impl BufRead, root: Option<&Path>) -> Result<Vec<Entry>> {
+fn scan(input: &mut impl BufRead, root: Option<&Path>, layout: &mut Layout) -> Result<Vec<Entry>> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut paths = HashMap::<String, usize>::new();
     let mut groups = ArchiveLinks::new();
@@ -276,7 +290,7 @@ fn scan(input: &mut impl BufRead, root: Option<&Path>) -> Result<Vec<Entry>> {
         if trailer {
             ensure!(fields.filesize == 0, "non-empty CPIO trailer");
             transfer(input, &mut io::sink(), &fields, crc, &mut buffer)?;
-            finish_links(&mut groups)?;
+            finish_links(&mut groups, root, layout)?;
             continue;
         }
         let kind = entry.kind();
@@ -303,6 +317,7 @@ fn scan(input: &mut impl BufRead, root: Option<&Path>) -> Result<Vec<Entry>> {
         }
 
         if let Some(root) = root {
+            check_host_path(&entry.path)?;
             if let Some(&index) = paths.get(&entry.path) {
                 ensure!(
                     kind == S_IFDIR && entries[index].kind() == S_IFDIR,
@@ -330,7 +345,7 @@ fn scan(input: &mut impl BufRead, root: Option<&Path>) -> Result<Vec<Entry>> {
                 S_IFLNK => {
                     let mut target = Vec::new();
                     transfer(input, &mut target, &fields, crc, &mut buffer)?;
-                    symlink(OsStr::from_bytes(&target), &path)?;
+                    workspace_host::make_link(&path, &target, layout.portable)?;
                 }
                 S_IFREG => {
                     let mut write_data = true;
@@ -376,7 +391,7 @@ fn scan(input: &mut impl BufRead, root: Option<&Path>) -> Result<Vec<Entry>> {
         }
     }
     ensure!(saw_header, "empty or unsupported ramdisk archive");
-    finish_links(&mut groups)?;
+    finish_links(&mut groups, root, layout)?;
     if let Some(root) = root {
         for entry in entries.iter().filter(|entry| is_special(entry.kind())) {
             match fs::symlink_metadata(root.join(&entry.path)) {
@@ -391,19 +406,33 @@ fn scan(input: &mut impl BufRead, root: Option<&Path>) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+fn check_host_path(path: &str) -> Result<()> {
+    for name in path.split('/').filter(|&name| name != ".") {
+        workspace_host::check_component(name)?;
+    }
+    Ok(())
+}
+
 fn collect_tree(
     root: &Path,
-    relative: &Path,
+    relative: &str,
     entries: &mut BTreeMap<String, Metadata>,
 ) -> Result<()> {
     for child in fs::read_dir(root.join(relative))? {
-        let relative = relative.join(child?.file_name());
-        let meta = fs::symlink_metadata(root.join(&relative))?;
-        let name = relative.to_str().context("ramdisk paths must be UTF-8")?;
+        let child = child?;
+        let name = child.file_name();
+        let name = name.to_str().context("ramdisk paths must be UTF-8")?;
+        workspace_host::check_component(name)?;
+        let relative = if relative.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{relative}/{name}")
+        };
+        let meta = fs::symlink_metadata(child.path())?;
         if meta.is_dir() {
             collect_tree(root, &relative, entries)?;
         }
-        entries.insert(name.to_owned(), meta);
+        entries.insert(relative, meta);
     }
     Ok(())
 }
@@ -415,6 +444,7 @@ fn pack(directory: &Path, archive: &Path, tree: bool, format: Option<Format>) ->
             Manifest {
                 format: Format::Gzip,
                 entries: Vec::new(),
+                layout: Layout::default(),
             },
         )
     } else {
@@ -428,7 +458,7 @@ fn pack(directory: &Path, archive: &Path, tree: bool, format: Option<Format>) ->
     ensure!(root_meta.is_dir(), "ramdisk root is not a directory");
 
     let mut tree_entries = BTreeMap::new();
-    collect_tree(&root, Path::new(""), &mut tree_entries)?;
+    collect_tree(&root, "", &mut tree_entries)?;
 
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
@@ -438,6 +468,7 @@ fn pack(directory: &Path, archive: &Path, tree: bool, format: Option<Format>) ->
             "invalid workspace path {:?}",
             entry.path
         );
+        check_host_path(&entry.path)?;
         ensure!(
             seen.insert(entry.path.clone()),
             "duplicate workspace path {:?}",
@@ -449,7 +480,10 @@ fn pack(directory: &Path, archive: &Path, tree: bool, format: Option<Format>) ->
             tree_entries.remove(&entry.path)
         };
         if let Some(meta) = meta {
-            let kind = meta.mode() & S_IFMT;
+            let kind = u32::from(workspace_host::mode(
+                &meta,
+                manifest.layout.portable && entry.kind() == S_IFLNK,
+            )) & S_IFMT;
             ensure!(
                 matches!(kind, S_IFDIR | S_IFLNK | S_IFREG),
                 "unsupported filesystem node {:?}",
@@ -463,31 +497,33 @@ fn pack(directory: &Path, archive: &Path, tree: bool, format: Option<Format>) ->
         }
     }
     for (path, meta) in tree_entries {
+        let mode = u32::from(workspace_host::mode(&meta, false));
         ensure!(
-            path != TRAILER && matches!(meta.mode() & S_IFMT, S_IFDIR | S_IFLNK | S_IFREG),
+            path != TRAILER && matches!(mode & S_IFMT, S_IFDIR | S_IFLNK | S_IFREG),
             "unsupported ramdisk file {path:?}"
         );
         let entry = Entry {
             path,
-            mode: meta.mode(),
+            mode,
             uid: 0,
             gid: 0,
-            mtime: meta.mtime().clamp(0, i64::from(u32::MAX)) as u32,
+            mtime: workspace_host::mtime(&meta)?
+                .0
+                .clamp(0, i64::from(u32::MAX)) as u32,
             rdev_major: 0,
             rdev_minor: 0,
         };
         entries.push((entry, Some(meta)));
     }
-
     // Keep parent directories ahead of children even when the tree gained new paths.
     entries.sort_by(|(left, _), (right, _)| left.path.cmp(&right.path));
     let format = format.unwrap_or(manifest.format);
     files::write(archive, |output| {
         if format == Format::Raw {
-            return write_cpio(&root, &entries, output);
+            return write_cpio(&root, &entries, &manifest.layout, output);
         }
         let mut plain = tempfile::tempfile()?;
-        write_cpio(&root, &entries, &mut plain)?;
+        write_cpio(&root, &entries, &manifest.layout, &mut plain)?;
         plain.rewind()?;
         compression::compress(format, &mut BufReader::new(plain), output)
     })
@@ -507,18 +543,33 @@ fn parents_exist(root: &Path, entry: &str) -> Result<()> {
     Ok(())
 }
 
-fn write_cpio(root: &Path, entries: &[(Entry, Option<Metadata>)], output: &mut File) -> Result<()> {
-    let mut links = HashMap::<(u64, u64), (u32, u32, usize)>::new();
-    for (index, (_, meta)) in entries.iter().enumerate() {
-        if let Some(meta) = meta
-            .as_ref()
-            .filter(|meta| meta.is_file() && meta.nlink() > 1)
+fn write_cpio(
+    root: &Path,
+    entries: &[(Entry, Option<Metadata>)],
+    layout: &Layout,
+    output: &mut File,
+) -> Result<()> {
+    let mut links = HashMap::new();
+    for (index, (entry, meta)) in entries.iter().enumerate() {
+        if entry.kind() == S_IFREG
+            && let Some(key) = meta
+                .as_ref()
+                .and_then(|meta| layout.link_key(&entry.path, meta))
         {
-            let group = links.entry((meta.dev(), meta.ino())).or_insert((
-                u32::try_from(index + 1)?,
-                0,
-                index,
-            ));
+            let group = links
+                .entry(key)
+                .or_insert((u32::try_from(index + 1)?, 0, index));
+            if group.1 > 0 && matches!(key, workspace_host::LinkKey::Workspace(_)) {
+                let first = &entries[group.2].0;
+                ensure!(
+                    (first.mode, first.uid, first.gid, first.mtime)
+                        == (entry.mode, entry.uid, entry.gid, entry.mtime),
+                    "hardlink copies {:?} and {:?} have different metadata",
+                    first.path,
+                    entry.path
+                );
+                workspace_host::verify_link_copy(&root.join(&first.path), &root.join(&entry.path))?;
+            }
             group.1 += 1;
             group.2 = index;
         }
@@ -526,19 +577,21 @@ fn write_cpio(root: &Path, entries: &[(Entry, Option<Metadata>)], output: &mut F
 
     let mut output = BufWriter::new(output);
     for (index, (entry, meta)) in entries.iter().enumerate() {
-        let regular = meta.as_ref().filter(|meta| meta.is_file());
-        let link = regular.and_then(|meta| links.get(&(meta.dev(), meta.ino())));
+        let regular = meta.as_ref().filter(|_| entry.kind() == S_IFREG);
+        let link = regular
+            .and_then(|meta| layout.link_key(&entry.path, meta))
+            .and_then(|key| links.get(&key));
         let (inode, count, last) = link
             .copied()
             .unwrap_or((u32::try_from(index + 1)?, 1, index));
         let path = root.join(&entry.path);
         let target = if entry.kind() == S_IFLNK {
-            Some(fs::read_link(&path)?)
+            Some(workspace_host::link_target(&path, layout.portable)?)
         } else {
             None
         };
         let size = if let Some(target) = &target {
-            target.as_os_str().as_bytes().len() as u64
+            target.len() as u64
         } else if index == last {
             regular.map_or(0, Metadata::len)
         } else {
@@ -558,7 +611,7 @@ fn write_cpio(root: &Path, entries: &[(Entry, Option<Metadata>)], output: &mut F
         };
         write_entry(&mut output, &entry.path, fields)?;
         if let Some(target) = target {
-            output.write_all(target.as_os_str().as_bytes())?;
+            output.write_all(&target)?;
         } else if size > 0 {
             ensure!(
                 io::copy(&mut files::open(&path)?.take(size), &mut output)? == size,

@@ -1,19 +1,17 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    ffi::OsStr,
     fs::{self, File, Metadata},
     io::{BufReader, BufWriter, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, PermissionsExt, symlink},
-    },
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::files;
+use crate::{
+    files,
+    workspace_host::{self, Layout},
+};
 
 pub const DIR: u16 = 0o040000;
 pub const REG: u16 = 0o100000;
@@ -97,6 +95,8 @@ pub struct Volume {
 struct Manifest {
     volume: Volume,
     entries: BTreeMap<String, Entry>,
+    #[serde(flatten)]
+    layout: Layout,
 }
 
 pub struct Stat {
@@ -112,7 +112,7 @@ pub trait Image {
     fn symlink(&self, inode: u64) -> Result<Vec<u8>>;
 }
 
-pub fn unpack(image: &impl Image, volume: Volume, workspace: &Path) -> Result<()> {
+pub fn unpack(image: &impl Image, volume: Volume, workspace: &Path, portable: bool) -> Result<()> {
     files::directory(workspace, |workspace| {
         let root = workspace.join("root");
         fs::create_dir(&root)?;
@@ -122,11 +122,19 @@ pub fn unpack(image: &impl Image, volume: Volume, workspace: &Path) -> Result<()
             files: HashMap::new(),
             directories: HashSet::new(),
             buffer: vec![0; 128 * 1024],
+            layout: Layout::for_unpack(portable),
         };
         state.visit(image, image.root(), "", &mut entries)?;
         let output = File::create_new(workspace.join("metadata.json"))?;
         let mut output = BufWriter::new(output);
-        serde_json::to_writer_pretty(&mut output, &Manifest { volume, entries })?;
+        serde_json::to_writer_pretty(
+            &mut output,
+            &Manifest {
+                volume,
+                entries,
+                layout: state.layout,
+            },
+        )?;
         output.write_all(b"\n")?;
         output.flush()?;
         Ok(())
@@ -138,6 +146,7 @@ struct Extractor<'a> {
     files: HashMap<u64, PathBuf>,
     directories: HashSet<u64>,
     buffer: Vec<u8>,
+    layout: Layout,
 }
 
 impl Extractor<'_> {
@@ -179,9 +188,9 @@ impl Extractor<'_> {
             }
             REG | LINK => {
                 if let Some(first) = self.files.get(&inode) {
-                    fs::hard_link(first, &path)?;
+                    self.layout.make_hardlink(self.root, first, &path)?;
                 } else if kind == LINK {
-                    symlink(OsStr::from_bytes(&image.symlink(inode)?), &path)?;
+                    workspace_host::make_link(&path, &image.symlink(inode)?, self.layout.portable)?;
                 } else {
                     let mut out = File::create_new(&path)?;
                     let mut offset = 0;
@@ -192,7 +201,9 @@ impl Extractor<'_> {
                         out.write_all(bytes)?;
                         offset += count as u64;
                     }
-                    if entries[name].mode & 0o111 != 0 {
+                    #[cfg(unix)]
+                    if !self.layout.portable && entries[name].mode & 0o111 != 0 {
+                        use std::os::unix::fs::PermissionsExt;
                         out.set_permissions(fs::Permissions::from_mode(0o700))?;
                     }
                 }
@@ -210,10 +221,7 @@ fn child_name(parent: &str, child: &[u8]) -> Result<Option<String>> {
     if matches!(name, "." | "..") {
         return Ok(None);
     }
-    ensure!(
-        !name.is_empty() && !name.contains(['/', '\0']),
-        "invalid image entry {name:?}"
-    );
+    workspace_host::check_component(name)?;
     Ok(Some(if parent.is_empty() {
         name.to_owned()
     } else {
@@ -231,6 +239,7 @@ pub struct Tree {
     pub root: PathBuf,
     pub volume: Volume,
     pub nodes: BTreeMap<String, Node>,
+    layout: Layout,
 }
 
 impl Tree {
@@ -239,6 +248,7 @@ impl Tree {
         let Manifest {
             volume,
             mut entries,
+            layout,
         } = serde_json::from_reader(input).context("parse filesystem metadata")?;
         let root = workspace.join("root");
         ensure!(
@@ -247,19 +257,25 @@ impl Tree {
         );
         ensure!(entries.contains_key(""), "missing root metadata entry");
         let labelled = entries.values().any(|e| e.xattrs.contains_key(SELINUX));
-
         let mut host = BTreeMap::new();
         list_host(&root, "", &mut host)?;
         let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
-        let mut inodes: HashMap<(u64, u64), String> = HashMap::new();
+        let mut inodes: HashMap<_, String> = HashMap::new();
         for (path, metadata) in host {
-            let mode = metadata.mode() as u16;
+            let manifest_entry = entries.remove(&path);
+            let mode = workspace_host::mode(
+                &metadata,
+                layout.portable
+                    && manifest_entry
+                        .as_ref()
+                        .is_some_and(|entry| entry.kind() == LINK),
+            );
             let kind = mode & MASK;
             ensure!(
                 matches!(kind, DIR | REG | LINK),
                 "unsupported host node {path:?}"
             );
-            let entry = match entries.remove(&path) {
+            let entry = match manifest_entry {
                 Some(entry) => {
                     ensure!(
                         entry.kind() == kind,
@@ -272,25 +288,40 @@ impl Tree {
                         !labelled,
                         "missing metadata for {path:?}; add its security.selinux label explicitly"
                     );
+                    let (mtime, mtime_nsec) = workspace_host::mtime(&metadata)?;
                     Entry {
                         mode,
                         uid: 0,
                         gid: 0,
-                        mtime: metadata.mtime(),
-                        mtime_nsec: u32::try_from(metadata.mtime_nsec())?,
+                        mtime,
+                        mtime_nsec,
                         device: None,
                         xattrs: BTreeMap::new(),
                     }
                 }
             };
             let mut hardlink = None;
-            if metadata.nlink() > 1 && matches!(kind, REG | LINK) {
-                let key = (metadata.dev(), metadata.ino());
+            if matches!(kind, REG | LINK)
+                && let Some(key) = layout.link_key(&path, &metadata)
+            {
                 if let Some(first) = inodes.get(&key) {
                     ensure!(
                         nodes[first].entry == entry,
                         "hard links {first:?} and {path:?} have different metadata"
                     );
+                    if matches!(key, workspace_host::LinkKey::Workspace(_)) {
+                        let first_path = root.join(first);
+                        let other_path = root.join(&path);
+                        if kind == LINK {
+                            ensure!(
+                                workspace_host::link_target(&first_path, layout.portable)?
+                                    == workspace_host::link_target(&other_path, layout.portable)?,
+                                "hardlinked symlink copies {first:?} and {path:?} differ"
+                            );
+                        } else {
+                            workspace_host::verify_link_copy(&first_path, &other_path)?;
+                        }
+                    }
                     hardlink = Some(first.clone());
                 } else {
                     inodes.insert(key, path.clone());
@@ -316,6 +347,9 @@ impl Tree {
                     && path.split('/').all(|part| !matches!(part, "" | "." | "..")),
                 "invalid special file path {path:?}"
             );
+            for name in path.split('/') {
+                workspace_host::check_component(name)?;
+            }
             let (parent, _) = split_path(&path);
             if let Some(node) = nodes.get(parent) {
                 ensure!(
@@ -336,7 +370,12 @@ impl Tree {
             root,
             volume,
             nodes,
+            layout,
         })
+    }
+
+    pub fn link_target(&self, path: &str) -> Result<Vec<u8>> {
+        workspace_host::link_target(&self.root.join(path), self.layout.portable)
     }
 
     pub fn verify_labels(&self, image: &impl Image) -> Result<()> {
@@ -393,7 +432,12 @@ fn list_host(root: &Path, relative: &str, nodes: &mut BTreeMap<String, Metadata>
         for entry in fs::read_dir(&path)? {
             let entry = entry?;
             let name = entry.file_name();
-            if let Some(child) = child_name(relative, name.as_bytes())? {
+            if let Some(child) = child_name(
+                relative,
+                name.to_str()
+                    .context("workspace path must be UTF-8")?
+                    .as_bytes(),
+            )? {
                 list_host(root, &child, nodes)?;
             }
         }

@@ -38,11 +38,7 @@ fn build_dtc() {
         "DTC submodule is missing. Run git submodule update --init third_party/dtc"
     );
 
-    assert_eq!(
-        env::var("CARGO_CFG_TARGET_FAMILY").as_deref(),
-        Ok("unix"),
-        "the dtb feature requires a Unix target"
-    );
+    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
 
     run(
         Command::new("bison")
@@ -66,6 +62,43 @@ fn build_dtc() {
     .expect("write DTC version header");
 
     let compiler = cc::Build::new().opt_level(2).debug(false).get_compiler();
+    let windows_resource = windows.then(|| {
+        assert!(
+            !compiler.is_like_msvc(),
+            "the dtb feature on Windows requires a MinGW-compatible C toolchain"
+        );
+        println!("cargo:rerun-if-changed=compat/dtc_windows");
+        println!("cargo:rerun-if-env-changed=WINDRES");
+        let compat = PathBuf::from("compat/dtc_windows");
+        let native = env::var("HOST") == env::var("TARGET");
+        let tool = env::var_os("WINDRES").unwrap_or_else(|| {
+            if native {
+                "windres".into()
+            } else {
+                format!(
+                    "{}-w64-mingw32-windres",
+                    env::var("CARGO_CFG_TARGET_ARCH").expect("target architecture")
+                )
+                .into()
+            }
+        });
+        let resource = output.join("dtc-windows.o");
+        run(
+            Command::new(tool)
+                .current_dir(&compat)
+                .arg("utf8.rc")
+                .arg(&resource),
+            "build DTC Windows resources",
+        );
+        (compat.join("entry.c"), resource)
+    });
+    let executable = |name: &str| {
+        output.join(if windows {
+            format!("{name}.exe")
+        } else {
+            name.to_owned()
+        })
+    };
     let command = || {
         let mut command = compiler.to_command();
         command
@@ -76,6 +109,12 @@ fn build_dtc() {
             .arg(source.join("libfdt"))
             .arg("-I")
             .arg(&output);
+        if let Some((entry, resource)) = &windows_resource {
+            command
+                .args(["-Dmain=ait_tool_main", "-static"])
+                .arg(entry)
+                .arg(resource);
+        }
         command
     };
     run(
@@ -84,7 +123,7 @@ fn build_dtc() {
             .arg(output.join("dtc-parser.tab.c"))
             .arg(output.join("dtc-lexer.c"))
             .arg("-o")
-            .arg(output.join("ait-dtc")),
+            .arg(executable("ait-dtc")),
         "build embedded DTC",
     );
     run(
@@ -97,7 +136,7 @@ fn build_dtc() {
                     .map(|file| source.join("libfdt").join(file)),
             )
             .arg("-o")
-            .arg(output.join("ait-fdtoverlay")),
+            .arg(executable("ait-fdtoverlay")),
         "build embedded fdtoverlay",
     );
 }

@@ -6,11 +6,11 @@ mod avb;
 mod boot;
 #[cfg(feature = "compression")]
 mod compression;
-#[cfg(any(all(feature = "dtb", unix), feature = "dtbo"))]
+#[cfg(any(feature = "dtb", feature = "dtbo"))]
 mod dtb;
-#[cfg(all(feature = "erofs", unix))]
+#[cfg(feature = "erofs")]
 mod erofs;
-#[cfg(all(feature = "ext4", unix))]
+#[cfg(feature = "ext4")]
 mod ext4;
 #[cfg(any(
     feature = "avb",
@@ -26,13 +26,13 @@ mod ext4;
     feature = "super"
 ))]
 mod files;
-#[cfg(all(any(feature = "ext4", feature = "erofs"), unix))]
+#[cfg(any(feature = "ext4", feature = "erofs"))]
 mod fs_workspace;
 #[cfg(any(feature = "avb", feature = "boot", feature = "dtbo"))]
 mod image;
 #[cfg(feature = "payload")]
 mod payload;
-#[cfg(all(feature = "ramdisk", unix))]
+#[cfg(feature = "ramdisk")]
 mod ramdisk;
 #[cfg(feature = "sdat")]
 mod sdat;
@@ -41,12 +41,8 @@ mod sparse;
 #[cfg(feature = "super")]
 mod super_image;
 
-#[cfg(all(feature = "ramdisk", not(unix)))]
-compile_error!("The ramdisk feature requires a Unix host for symlinks and file metadata");
-#[cfg(all(feature = "erofs", not(unix)))]
-compile_error!("The erofs feature requires a Unix host for symlinks and file metadata");
-#[cfg(all(feature = "ext4", not(unix)))]
-compile_error!("The ext4 feature requires a Unix host for symlinks and file metadata");
+#[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
+mod workspace_host;
 
 #[derive(Parser)]
 #[command(version, about = "Android image tools", arg_required_else_help = true)]
@@ -62,13 +58,13 @@ enum Tool {
     #[cfg(feature = "boot")]
     /// Inspect, unpack, or repack Android boot images
     Boot(boot::Args),
-    #[cfg(all(feature = "ramdisk", unix))]
+    #[cfg(feature = "ramdisk")]
     /// Inspect, unpack, or pack Android ramdisk archives
     Ramdisk(ramdisk::Args),
     #[cfg(feature = "compression")]
     /// Compress or decompress Android image payloads
     Compression(compression::Args),
-    #[cfg(any(all(feature = "dtb", unix), feature = "dtbo"))]
+    #[cfg(any(feature = "dtb", feature = "dtbo"))]
     #[cfg_attr(feature = "dtbo", command(visible_alias = "dtbo"))]
     /// Work with device trees and Android DT tables
     Dtb(dtb::Args),
@@ -87,10 +83,10 @@ enum Tool {
     #[cfg(feature = "sdat")]
     /// Extract raw images from full block-based OTA data
     Sdat(sdat::Args),
-    #[cfg(all(feature = "erofs", unix))]
+    #[cfg(feature = "erofs")]
     /// Unpack and pack EROFS filesystem images
     Erofs(erofs::Args),
-    #[cfg(all(feature = "ext4", unix))]
+    #[cfg(feature = "ext4")]
     /// Unpack and pack ext4 filesystem images
     Ext4(ext4::Args),
 }
@@ -119,11 +115,11 @@ fn run() -> anyhow::Result<()> {
         }
         #[cfg(feature = "boot")]
         Tool::Boot(args) => boot::run(args),
-        #[cfg(all(feature = "ramdisk", unix))]
+        #[cfg(feature = "ramdisk")]
         Tool::Ramdisk(args) => ramdisk::run(args),
         #[cfg(feature = "compression")]
         Tool::Compression(args) => compression::run(args),
-        #[cfg(any(all(feature = "dtb", unix), feature = "dtbo"))]
+        #[cfg(any(feature = "dtb", feature = "dtbo"))]
         Tool::Dtb(args) => dtb::run(args),
         #[cfg(feature = "sparse")]
         Tool::Sparse(args) => sparse::run(args),
@@ -135,9 +131,9 @@ fn run() -> anyhow::Result<()> {
         Tool::Super(args) => super_image::run(args),
         #[cfg(feature = "sdat")]
         Tool::Sdat(args) => sdat::run(args),
-        #[cfg(all(feature = "erofs", unix))]
+        #[cfg(feature = "erofs")]
         Tool::Erofs(args) => erofs::run(args),
-        #[cfg(all(feature = "ext4", unix))]
+        #[cfg(feature = "ext4")]
         Tool::Ext4(args) => ext4::run(args),
     }
 }
