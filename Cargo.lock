@@ -25,6 +25,7 @@ version = "0.1.0"
 dependencies = [
  "abootimg-oxide",
  "anyhow",
+ "brotli-decompressor",
  "cc",
  "clap",
  "crc32c",
@@ -33,6 +34,7 @@ dependencies = [
  "flate2",
  "getrandom 0.4.3",
  "hadris-cpio-raw",
+ "liblp-rs",
  "lp-sparse-rs",
  "lz4_flex 0.14.2",
  "lzma-rust2",
@@ -670,6 +672,19 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "liblp-rs"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2eec7236b6a328849853447ffdaee0166c87dfc36404f3d87275a8cd566c087"
+dependencies = [
+ "lp-sparse-rs",
+ "serde",
+ "sha2",
+ "thiserror",
+ "zerocopy",
+]
 
 [[package]]
 name = "liblzma"

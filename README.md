@@ -25,6 +25,8 @@ cargo build --release --locked --no-default-features --features boot,sparse
 | `avb` | `info`、`extract`、`strip`、`add-hash-footer` | AVB footer、内嵌或独立 VBMeta、无签名 hash footer 生成 |
 | `payload` | `list`、`extract` | 本地 `payload.bin`、OTA ZIP、HTTP(S)；支持选择分区和增量 OTA |
 | `payload-pack` | `payload pack` | 从 raw 分区生成未签名的全量 payload；包含 `payload` |
+| `super` | `info`、`extract` | Android 动态分区，读取 raw、sparse 和仅含元数据的 super 镜像 |
+| `sdat` | `unpack` | 全量块级 OTA，支持 transfer list v1–v4 和 raw、Brotli、XZ 数据 |
 | `erofs` | `unpack`、`pack` | EROFS raw 镜像，保留扩展属性，支持 LZ4HC 打包 |
 | `ext4` | `unpack`、`pack` | ext4 raw 镜像，保留扩展属性和硬链接 |
 | `dtb` | `compile`、`decompile`、`apply` | DTS/DTSI 与 DTB/DTBO 转换，按顺序合并 overlay |
@@ -118,6 +120,20 @@ ait payload pack custom.bin --partition boot=boot.img --partition vendor_boot=ve
 省略 `--partition` 会提取全部分区。提取时复用 `unpayload` 校验清单提供的 SHA-256。远程服务器需支持 HTTP Range。OTA ZIP 中以 `Stored` 保存的 `payload.bin` 可以按需读取分区数据，压缩条目会先解压到临时文件。
 
 打包输入须为 4096 字节对齐的 raw 分区镜像。输出是包含分区及数据块 SHA-256 的全量 v2 payload，使用未压缩的 `REPLACE` 操作。正式 OTA 还需要设备对应的签名和发布元数据。
+
+## 动态分区与旧版 OTA
+
+```sh
+ait super info super.img
+ait super extract super.img partitions --slot 0 --partition system_a,vendor_a
+ait sdat unpack system.transfer.list system.new.dat.br system.img
+```
+
+`super` 复用 `liblp-rs` 解析元数据，支持从单个块设备的 raw 或 sparse 镜像按名称提取分区。镜像元数据记录了分区名称，使用 `info` 可以查看所选槽位中的名称。省略 `--partition` 会提取全部分区。`super_empty.img` 可用 `info` 查看布局。
+
+`sdat` 接收全量 OTA 中成对的 transfer list 和数据文件。默认按扩展名识别 `.br` 和 `.xz`，也可以用 `--format raw|brotli|xz` 指定。增量 block OTA 需要原始分区以及补丁数据。
+
+对照 DumprX 的提取分支，后续可接入 Samsung Odin `tar.md5`、Qualcomm QFIL `rawprogram.xml`、Huawei `UPDATE.APP` 和 Unisoc `PAC`。DumprX 还支持 LG `KDZ`、Sony `SIN` 及部分 OPlus 容器。 [DumprX](https://github.com/DumprX/DumprX)
 
 ## ext4 和 EROFS 文件系统镜像
 

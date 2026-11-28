@@ -6,7 +6,7 @@ rust-version = "1.100"
 description = "A feature-selectable Android image kitchen CLI"
 
 [features]
-default = ["boot", "ramdisk", "sparse", "dtbo", "avb", "payload-pack", "erofs", "ext4", "dtb"]
+default = ["boot", "ramdisk", "sparse", "dtbo", "avb", "payload-pack", "erofs", "ext4", "dtb", "super", "sdat"]
 avb = ["dep:getrandom", "dep:sha2", "dep:tempfile"]
 boot = ["dep:abootimg-oxide", "dep:sha1", "dep:tempfile"]
 ramdisk = ["compression", "dep:hadris-cpio-raw", "dep:serde", "dep:serde_json"]
@@ -18,10 +18,13 @@ erofs = ["dep:crc32c", "dep:rust-fs-erofs", "dep:rust-fs-core", "dep:serde", "de
 ext4 = ["dep:rust-fs-ext4", "dep:serde", "dep:serde_json", "dep:tempfile"]
 payload = ["dep:unpayload"]
 payload-pack = ["payload", "dep:prost", "dep:sha2", "dep:tempfile"]
+super = ["dep:liblp-rs", "dep:lp-sparse-rs", "dep:tempfile"]
+sdat = ["dep:brotli-decompressor", "dep:lzma-rust2", "dep:tempfile"]
 
 [dependencies]
 abootimg-oxide = { version = "0.5", optional = true }
 anyhow = "1.0"
+brotli-decompressor = { version = "6.4", optional = true }
 clap = { version = "4.5", features = ["derive"] }
 crc32fast = { version = "1.5", optional = true }
 crc32c = { version = "0.6", optional = true }
@@ -29,6 +32,7 @@ dtoolkit = { version = "0.5", features = ["overlay", "write"], optional = true }
 flate2 = { version = "1.1", optional = true }
 getrandom = { version = "0.4", optional = true }
 hadris-cpio-raw = { version = "0.2", optional = true }
+liblp-rs = { version = "0.2", optional = true }
 lp-sparse-rs = { version = "0.2", optional = true }
 lz4_flex = { version = "0.14.2", optional = true }
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "encoder", "xz"], optional = true }

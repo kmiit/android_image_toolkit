@@ -21,7 +21,9 @@ mod ext4;
     feature = "dtbo",
     feature = "erofs",
     feature = "ext4",
-    feature = "payload"
+    feature = "payload",
+    feature = "sdat",
+    feature = "super"
 ))]
 mod files;
 #[cfg(all(any(feature = "ext4", feature = "erofs"), unix))]
@@ -32,8 +34,12 @@ mod image;
 mod payload;
 #[cfg(all(feature = "ramdisk", unix))]
 mod ramdisk;
+#[cfg(feature = "sdat")]
+mod sdat;
 #[cfg(feature = "sparse")]
 mod sparse;
+#[cfg(feature = "super")]
+mod super_image;
 
 #[cfg(all(feature = "ramdisk", not(unix)))]
 compile_error!("The ramdisk feature requires a Unix host for symlinks and file metadata");
@@ -75,6 +81,12 @@ enum Tool {
     #[cfg(feature = "payload")]
     /// Inspect and extract Android OTA payloads
     Payload(payload::Args),
+    #[cfg(feature = "super")]
+    /// Inspect and extract Android dynamic partition images
+    Super(super_image::Args),
+    #[cfg(feature = "sdat")]
+    /// Extract raw images from full block-based OTA data
+    Sdat(sdat::Args),
     #[cfg(all(feature = "erofs", unix))]
     /// Unpack and pack EROFS filesystem images
     Erofs(erofs::Args),
@@ -119,6 +131,10 @@ fn run() -> anyhow::Result<()> {
         Tool::Avb(args) => avb::run(args),
         #[cfg(feature = "payload")]
         Tool::Payload(args) => payload::run(args),
+        #[cfg(feature = "super")]
+        Tool::Super(args) => super_image::run(args),
+        #[cfg(feature = "sdat")]
+        Tool::Sdat(args) => sdat::run(args),
         #[cfg(all(feature = "erofs", unix))]
         Tool::Erofs(args) => erofs::run(args),
         #[cfg(all(feature = "ext4", unix))]

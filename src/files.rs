@@ -26,6 +26,7 @@ pub fn open(path: &Path) -> Result<File> {
     feature = "dtb",
     feature = "dtbo",
     feature = "payload-pack",
+    feature = "sdat",
     feature = "sparse"
 ))]
 pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
@@ -41,6 +42,7 @@ pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Re
     feature = "erofs",
     feature = "ext4",
     feature = "payload-pack",
+    feature = "sdat",
     feature = "sparse"
 ))]
 pub fn write_named(
@@ -72,6 +74,7 @@ pub fn write_named(
     feature = "erofs",
     feature = "ext4",
     feature = "payload",
+    feature = "super",
     all(feature = "ramdisk", unix)
 ))]
 pub fn directory(path: &Path, operation: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
