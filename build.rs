@@ -38,7 +38,12 @@ fn build_dtc() {
         "DTC submodule is missing. Run git submodule update --init third_party/dtc"
     );
 
-    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let target_os = env::var("CARGO_CFG_TARGET_OS").expect("Cargo sets the target OS");
+    let windows = target_os == "windows";
+    let static_crt = env::var("CARGO_CFG_TARGET_FEATURE")
+        .unwrap_or_default()
+        .split(',')
+        .any(|feature| feature == "crt-static");
 
     run(
         Command::new("bison")
@@ -109,11 +114,11 @@ fn build_dtc() {
             .arg(source.join("libfdt"))
             .arg("-I")
             .arg(&output);
+        if windows || (matches!(target_os.as_str(), "linux" | "android") && static_crt) {
+            command.arg("-static");
+        }
         if let Some((entry, resource)) = &windows_resource {
-            command
-                .args(["-Dmain=ait_tool_main", "-static"])
-                .arg(entry)
-                .arg(resource);
+            command.arg("-Dmain=ait_tool_main").arg(entry).arg(resource);
         }
         command
     };

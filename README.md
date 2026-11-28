@@ -27,6 +27,14 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
   cargo build --release --locked --target aarch64-unknown-linux-gnu
 ```
 
+静态版本使用 `x86_64-unknown-linux-musl` 或 `aarch64-unknown-linux-musl`。在对应架构的 Linux 上安装 `musl-tools` 并用目标 `musl-gcc` 构建。
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+TARGET_CC=musl-gcc TARGET_AR=ar RUSTFLAGS='-C target-feature=+crt-static' \
+  cargo build --release --locked --target x86_64-unknown-linux-musl
+```
+
 ### macOS x86_64 和 arm64
 
 安装 Xcode Command Line Tools，并将 Homebrew 的 Bison 和 Flex 加入 `PATH`。Intel Mac 使用 `x86_64-apple-darwin`，Apple Silicon 使用 `aarch64-apple-darwin`。
@@ -52,6 +60,8 @@ adb shell 'chmod 755 /data/local/tmp/ait && /data/local/tmp/ait tools'
 
 ADB shell 默认使用 `/data/local/tmp`，Termux 使用其 `TMPDIR`。`dtb compile`、`decompile` 和 `apply` 需要 `TMPDIR` 指向可执行的目录，内嵌工具会在该目录下临时运行。
 
+本地构建静态 Android 版本时，给构建脚本设置 `RUSTFLAGS='-C target-feature=+crt-static'` 和 `CARGO_TARGET_DIR=target/android-static`。
+
 ### Windows x86_64
 
 Windows 可使用 Rust 的 `x86_64-pc-windows-gnu` 目标构建默认功能。`dtb` 需要 MinGW C 编译器和 `windres`。
@@ -60,7 +70,7 @@ Windows 可使用 Rust 的 `x86_64-pc-windows-gnu` 目标构建默认功能。`d
 cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
-GitHub Actions 会构建 Linux x86_64/aarch64、macOS x86_64/arm64、Android arm64 和 Windows x86_64，并在 Linux 和 macOS 原生 runner 上运行测试。Android job 直接下载并校验官方 NDK。每个目标上传包含单个 `ait` 或 `ait.exe` 的压缩包。Linux 产物链接 Ubuntu 24.04 的 glibc。
+GitHub Actions 为 Linux x86_64/aarch64 提供 glibc 和静态 musl 产物，为 Android arm64 提供动态和静态产物。Android job 直接下载并校验官方 NDK。Linux 和 macOS 的测试在各架构的原生 runner 上运行。macOS 和 Windows 产物依赖各自的系统库。每份产物包只包含一个 `ait` 或 `ait.exe`。
 
 | Cargo feature | 子命令 | 支持范围 |
 | --- | --- | --- |

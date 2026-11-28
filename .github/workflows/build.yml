@@ -17,17 +17,21 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-24.04
+            runner: ubuntu-latest
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-26.04-arm
           - target: x86_64-apple-darwin
-            runner: macos-15-intel
+            runner: macos-26-intel
           - target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-latest
           - target: aarch64-linux-android
-            runner: ubuntu-24.04
+            runner: ubuntu-latest
           - target: x86_64-pc-windows-gnu
-            runner: ubuntu-24.04
+            runner: ubuntu-latest
             executable: ait.exe
     env:
       TARGET: ${{ matrix.target }}
@@ -40,9 +44,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           packages=(bison flex)
-          if [[ "$TARGET" == x86_64-pc-windows-gnu ]]; then
-            packages+=(gcc-mingw-w64-x86-64)
-          fi
+          case "$TARGET" in
+            *-linux-musl) packages+=(musl-tools) ;;
+            *-windows-gnu) packages+=(gcc-mingw-w64-x86-64) ;;
+          esac
           sudo apt-get update
           sudo apt-get install -y "${packages[@]}"
       - name: Install macOS build tools
@@ -58,6 +63,10 @@ jobs:
       - name: Build and test native targets
         if: matrix.target != 'aarch64-linux-android' && matrix.target != 'x86_64-pc-windows-gnu'
         run: |
+          if [[ "$TARGET" == *-linux-musl ]]; then
+            export TARGET_CC=musl-gcc TARGET_AR=ar
+            export RUSTFLAGS='-C target-feature=+crt-static'
+          fi
           cargo +stable build --release --locked --target "$TARGET"
           cargo +stable test --release --locked --target "$TARGET"
       - name: Build Android
@@ -72,16 +81,47 @@ jobs:
             --output "$archive" "https://dl.google.com/android/repository/$ndk-linux.zip"
           printf '%s  %s\n' "$NDK_SHA256" "$archive" | sha256sum --check
           unzip -q "$archive" "$ndk/toolchains/llvm/prebuilt/linux-x86_64/*" -d "$RUNNER_TEMP"
-          ANDROID_NDK_HOME="$RUNNER_TEMP/$ndk" RUSTUP_TOOLCHAIN=stable bash scripts/build-android.sh
+          export ANDROID_NDK_HOME="$RUNNER_TEMP/$ndk" RUSTUP_TOOLCHAIN=stable
+          bash scripts/build-android.sh
+          CARGO_TARGET_DIR=target/android-static RUSTFLAGS='-C target-feature=+crt-static' \
+            bash scripts/build-android.sh
       - name: Build Windows
         if: matrix.target == 'x86_64-pc-windows-gnu'
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
         run: cargo +stable build --release --locked --target "$TARGET"
+      - name: Verify static linkage
+        if: endsWith(matrix.target, '-linux-musl') || matrix.target == 'aarch64-linux-android'
+        run: |
+          directory=target
+          if [[ "$TARGET" == aarch64-linux-android ]]; then
+            directory=target/android-static
+          fi
+          binary="$directory/$TARGET/release/ait"
+          mapfile -t helpers < <(find "$directory/$TARGET/release/build" -type f \
+            \( -name ait-dtc -o -name ait-fdtoverlay \))
+          if (( ${#helpers[@]} < 2 )); then
+            echo 'Expected both embedded device tree tools' >&2
+            exit 1
+          fi
+          headers=$(readelf --program-headers --dynamic "$binary" "${helpers[@]}")
+          if [[ "$headers" == *INTERP* || "$headers" == *'(NEEDED)'* ]]; then
+            echo 'Expected static linkage for ait and its embedded device tree tools' >&2
+            exit 1
+          fi
       - name: Package binary
         run: tar -C "target/$TARGET/release" -czf "$RUNNER_TEMP/ait-$TARGET.tar.gz" "$EXECUTABLE"
+      - name: Package static Android binary
+        if: matrix.target == 'aarch64-linux-android'
+        run: tar -C "target/android-static/$TARGET/release" -czf "$RUNNER_TEMP/ait-$TARGET-static.tar.gz" ait
       - uses: actions/upload-artifact@v4
         with:
           name: ait-${{ matrix.target }}
           path: ${{ runner.temp }}/ait-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'aarch64-linux-android'
+        with:
+          name: ait-${{ matrix.target }}-static
+          path: ${{ runner.temp }}/ait-${{ matrix.target }}-static.tar.gz
           if-no-files-found: error
