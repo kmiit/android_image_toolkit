@@ -6,7 +6,7 @@ use std::{
 
 use abootimg_oxide::{
     EitherHeader::{self, Standard, Vendor},
-    Header as StandardHeader, HeaderV0Versioned,
+    Header as StandardHeader, HeaderV0Versioned, HeaderV3, OsPatch, OsVersion, OsVersionPatch,
     binrw::{BinRead, BinWrite},
 };
 use anyhow::{Context, Result, ensure};
@@ -18,6 +18,8 @@ use crate::{
     image::{as_u32, check_range, copy_at, copy_exact, le32, put_le32},
 };
 
+const MODERN_PAGE_SIZE: u32 = 4096;
+
 #[derive(clap::Args)]
 pub struct Args {
     #[command(subcommand)]
@@ -26,6 +28,19 @@ pub struct Args {
 
 #[derive(clap::Subcommand)]
 enum Command {
+    /// Create an unsigned init_boot v4 image from a ramdisk file
+    CreateInitBoot {
+        ramdisk: PathBuf,
+        image: PathBuf,
+        #[arg(long, allow_hyphen_values = true)]
+        cmdline: Option<String>,
+        /// Android release version, such as 16.0.0
+        #[arg(long, value_name = "A[.B[.C]]")]
+        os_version: Option<String>,
+        /// Android security patch level as YYYY-MM (an optional day is discarded)
+        #[arg(long, value_name = "YYYY-MM[-DD]")]
+        os_patch_level: Option<String>,
+    },
     /// Display image header and section layout
     Info { image: PathBuf },
     /// Extract files and a reusable header into a new directory
@@ -48,6 +63,30 @@ enum Command {
 
 pub fn run(args: Args) -> Result<()> {
     match args.command {
+        Command::CreateInitBoot {
+            ramdisk,
+            image,
+            cmdline,
+            os_version,
+            os_patch_level,
+        } => {
+            let version = os_version
+                .as_deref()
+                .map(parse_os_version)
+                .transpose()?
+                .unwrap_or(OsVersion(0));
+            let patch = os_patch_level
+                .as_deref()
+                .map(parse_os_patch)
+                .transpose()?
+                .unwrap_or(OsPatch(0));
+            create_init_boot(
+                &ramdisk,
+                &image,
+                cmdline.as_deref(),
+                OsVersionPatch::new(version, patch),
+            )
+        }
         Command::Info { image } => info(&image),
         Command::Unpack { image, directory } => unpack(&image, &directory),
         Command::Repack {
@@ -107,7 +146,7 @@ impl Header {
         let model = EitherHeader::read(input).context("read Android boot image header")?;
         let page_size = match &model {
             Standard(StandardHeader::V0(header)) => header.page_size,
-            Standard(StandardHeader::V3(_)) => 4096,
+            Standard(StandardHeader::V3(_)) => MODERN_PAGE_SIZE,
             Vendor(header) => header.page_size,
         };
         ensure!(
@@ -320,7 +359,15 @@ fn info(path: &Path) -> Result<()> {
                     cmdline.push_str(&cstr(&model.cmdline[512..]));
                     cmdline
                 }
-                StandardHeader::V3(model) => cstr(model.cmdline.as_slice()),
+                StandardHeader::V3(model) => {
+                    if model.v4_signature_size.is_some()
+                        && model.kernel_size == 0
+                        && model.ramdisk_size != 0
+                    {
+                        println!("Image layout: init_boot (ramdisk-only v4)");
+                    }
+                    cstr(model.cmdline.as_slice())
+                }
             };
             println!("Command line: {cmdline:?}");
             let os = model.osversionpatch();
@@ -531,6 +578,68 @@ fn update_strings(
         }
     }
     Ok(())
+}
+
+fn parse_os_version(text: &str) -> Result<OsVersion> {
+    let mut parts = text.split('.');
+    let major = parts.next().unwrap_or_default().parse()?;
+    let minor = parts.next().map(str::parse).transpose()?.unwrap_or(0);
+    let patch = parts.next().map(str::parse).transpose()?.unwrap_or(0);
+    ensure!(
+        parts.next().is_none(),
+        "expected an Android version with one to three components"
+    );
+    Ok(OsVersion::new(major, minor, patch)?)
+}
+
+fn parse_os_patch(text: &str) -> Result<OsPatch> {
+    let mut parts = text.split('-');
+    let year = parts.next().unwrap_or_default();
+    let month = parts
+        .next()
+        .context("expected a patch level in YYYY-MM format")?;
+    ensure!(
+        year.len() == 4 && month.len() == 2,
+        "expected a patch level in YYYY-MM format"
+    );
+    if let Some(day) = parts.next() {
+        ensure!(
+            day.len() == 2 && (1..=31).contains(&day.parse::<u8>()?) && parts.next().is_none(),
+            "invalid patch day"
+        );
+    }
+    let year = year.parse::<u16>()?;
+    let month = month.parse::<u8>()?;
+    ensure!(
+        (2000..=2127).contains(&year) && (1..=12).contains(&month),
+        "patch level is out of range for an Android boot header"
+    );
+    Ok(OsPatch::new(year, month)?)
+}
+
+fn create_init_boot(
+    ramdisk: &Path,
+    image: &Path,
+    cmdline: Option<&str>,
+    osversionpatch: OsVersionPatch,
+) -> Result<()> {
+    let ramdisk = Payload::read(ramdisk.to_owned(), true)?;
+    ensure!(ramdisk.size > 0, "init_boot requires a non-empty ramdisk");
+    let mut header = Standard(StandardHeader::V3(HeaderV3 {
+        kernel_size: 0,
+        ramdisk_size: as_u32(ramdisk.size, "ramdisk")?,
+        osversionpatch,
+        cmdline: Box::new([0; 1536]),
+        v4_signature_size: Some(0),
+    }));
+    update_strings(&mut header, cmdline, None)?;
+    let mut page = vec![0; MODERN_PAGE_SIZE as usize];
+    header.write(&mut io::Cursor::new(&mut page[..]))?;
+    files::write(image, |output| {
+        output.write_all(&page)?;
+        ramdisk.write(output)?;
+        pad(output, ramdisk.size, MODERN_PAGE_SIZE)
+    })
 }
 
 fn repack(

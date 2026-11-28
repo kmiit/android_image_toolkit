@@ -17,7 +17,7 @@ cargo build --release --locked --no-default-features --features boot,sparse
 
 | Cargo feature | 子命令 | 支持范围 |
 | --- | --- | --- |
-| `boot` | `info`、`unpack`、`repack` | AOSP boot header v0–v4（含 recovery、init_boot）、vendor_boot v3/v4（含 v4 ramdisk 分片和 bootconfig） |
+| `boot` | `info`、`unpack`、`repack`、`create-init-boot` | AOSP boot header v0–v4、recovery、vendor_boot v3/v4，以及 ramdisk-only 的 init_boot v4 |
 | `ramdisk` | `info`、`unpack`、`pack` | CPIO newc / crc 读取、newc 写入、压缩检测、符号链接、硬链接及 Android 文件元数据 |
 | `compression` | `info`、`compress`、`decompress` | gzip、LZ4 frame、Android legacy LZ4、XZ |
 | `sparse` | `info`、`to-raw`、`from-raw` | Android sparse v1 与 raw 双向转换、CRC32 校验 |
@@ -47,6 +47,12 @@ ait boot repack split init_boot-new.img
 `ramdisk unpack` 将文件放在 `root/`，将 UID、GID、mode、mtime 和设备号保存在 `metadata.json`。修改归档权限或所有者时编辑该文件。设备节点等特殊条目只记录在元数据中，从中删除对应条目即可移除。归档路径须为 UTF-8。同一工作目录中的路径须唯一。
 
 `ramdisk pack` 默认沿用解包时检测到的压缩格式，可用 `--format` 覆盖。也可以直接从普通目录打包，例如 `ait ramdisk pack ./root ramdisk.cpio --tree --format raw`。
+
+有现成的 ramdisk 时可直接创建无签名的 init_boot v4。原始 ramdisk 字节会写入镜像，可独立使用 `ramdisk pack` 选择压缩格式。
+
+```sh
+ait boot create-init-boot ramdisk.cpio.gz init_boot.img --os-version 16.0.0 --os-patch-level 2026-11
+```
 
 对于分片的 `vendor_boot` v4，编辑 `vendor_ramdisk_00`、`vendor_ramdisk_01` 等对应分片。重打包会更新分片大小及偏移。需要修改内核命令行时使用 `ait boot repack split boot-new.img --cmdline 'console=ttyS0'`。旧版 boot 和 vendor_boot 还支持 `--board`。
 

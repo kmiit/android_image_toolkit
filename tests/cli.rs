@@ -121,3 +121,49 @@ fn ramdisk_rejects_paths_beneath_symlinks() {
     assert!(!dir.join("escaped").exists());
     assert!(!dir.join("output").exists());
 }
+
+#[cfg(feature = "boot")]
+#[test]
+fn init_boot_builds_a_v4_ramdisk_only_image_and_round_trips() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let ramdisk = vec![0xa5; 4_109];
+    fs::write(dir.join("ramdisk"), &ramdisk).unwrap();
+    succeeds(
+        dir,
+        &[
+            "boot",
+            "create-init-boot",
+            "ramdisk",
+            "init_boot.img",
+            "--os-version",
+            "16.2",
+            "--os-patch-level",
+            "2026-11-05",
+        ],
+    );
+    let image = fs::read(dir.join("init_boot.img")).unwrap();
+    assert_eq!(image.len(), 3 * 4096);
+    assert_eq!(&image[8..12], &[0; 4]);
+    assert_eq!(&image[40..44], &4u32.to_le_bytes());
+    assert_eq!(&image[4096..4096 + ramdisk.len()], &ramdisk);
+    let info = ait(dir, &["boot", "info", "init_boot.img"]);
+    assert!(String::from_utf8_lossy(&info.stdout).contains("init_boot (ramdisk-only v4)"));
+    succeeds(dir, &["boot", "unpack", "init_boot.img", "unpacked"]);
+    succeeds(dir, &["boot", "repack", "unpacked", "rebuilt.img"]);
+    assert_eq!(fs::read(dir.join("rebuilt.img")).unwrap(), image);
+
+    let invalid = ait(
+        dir,
+        &[
+            "boot",
+            "create-init-boot",
+            "ramdisk",
+            "invalid.img",
+            "--os-patch-level",
+            "2128-01",
+        ],
+    );
+    assert!(!invalid.status.success());
+    assert!(!dir.join("invalid.img").exists());
+}
