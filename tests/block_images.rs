@@ -16,7 +16,7 @@ fn ait(directory: &Path, args: &[&str]) -> Output {
 
 #[cfg(feature = "super")]
 #[test]
-fn super_extract_uses_backup_metadata_and_reads_sparse_extents() {
+fn super_extract_uses_backup_metadata_and_parallelizes_sparse_extents() {
     use std::{
         collections::HashMap,
         io::{Seek, SeekFrom, Write},
@@ -32,17 +32,25 @@ fn super_extract_uses_backup_metadata_and_reads_sparse_extents() {
     let contents: Vec<_> = (0..8192).map(|byte| (byte % 251) as u8).collect();
     let source = root.join("source.img");
     fs::write(&source, &contents).unwrap();
+    let filled = [0x41, 0x42, 0x43, 0x44].repeat(1024);
+    let mut vendor = filled;
+    vendor.extend_from_slice(&[0; 4096]);
+    let vendor_source = root.join("vendor.img");
+    fs::write(&vendor_source, &vendor).unwrap();
 
     let device = BlockDeviceInfo::new("super", 4 * 1024 * 1024, 1024 * 1024, 0, 4096);
     let mut builder = MetadataBuilder::new(&[device], "super", 65536, 2).unwrap();
-    builder
-        .add_partition("system_a", "default", LP_PARTITION_ATTR_READONLY)
-        .unwrap();
-    builder
-        .resize_partition("system_a", contents.len() as u64)
-        .unwrap();
+    for (name, bytes) in [("system_a", &contents), ("vendor_a", &vendor)] {
+        builder
+            .add_partition(name, "default", LP_PARTITION_ATTR_READONLY)
+            .unwrap();
+        builder.resize_partition(name, bytes.len() as u64).unwrap();
+    }
     let metadata = builder.export().unwrap();
-    let images = HashMap::from([("system_a".to_string(), source)]);
+    let images = HashMap::from([
+        ("system_a".to_string(), source),
+        ("vendor_a".to_string(), vendor_source),
+    ]);
 
     for sparse in [false, true] {
         let image = if sparse { "super.simg" } else { "super.img" };
@@ -57,19 +65,42 @@ fn super_extract_uses_backup_metadata_and_reads_sparse_extents() {
             .unwrap();
             raw.write_all(&[0; 4]).unwrap();
         }
-        let output = format!("{image}-parts");
-        let result = ait(
-            root,
-            &[
-                "super", "extract", image, &output, "--slot", "1", "-p", "system_a",
-            ],
-        );
-        assert!(result.status.success(), "{:?}", result);
-        assert_eq!(
-            fs::read(root.join(output).join("system_a.img")).unwrap(),
-            contents
-        );
+        for workers in ["1", "2"] {
+            let output = format!("{image}-parts-{workers}");
+            let result = ait(
+                root,
+                &[
+                    "super",
+                    "extract",
+                    image,
+                    &output,
+                    "--slot",
+                    "1",
+                    "--threads",
+                    workers,
+                ],
+            );
+            assert!(result.status.success(), "{result:?}");
+            for (name, bytes) in [("system_a.img", &contents), ("vendor_a.img", &vendor)] {
+                assert_eq!(fs::read(root.join(&output).join(name)).unwrap(), *bytes);
+            }
+        }
     }
+
+    let end_of_first_extent =
+        (metadata.extents[0].target_data + metadata.extents[0].num_sectors) * liblp::LP_SECTOR_SIZE;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(root.join("super.img"))
+        .unwrap()
+        .set_len(end_of_first_extent)
+        .unwrap();
+    let result = ait(
+        root,
+        &["super", "extract", "super.img", "partial", "--threads", "2"],
+    );
+    assert!(!result.status.success(), "{result:?}");
+    assert!(!root.join("partial").exists());
 }
 
 #[cfg(feature = "sdat")]

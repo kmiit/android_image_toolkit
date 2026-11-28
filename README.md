@@ -29,7 +29,7 @@ cargo build --release --locked --no-default-features --features boot,sparse
 | `sdat` | `unpack` | 全量块级 OTA，支持 transfer list v1–v4 和 raw、Brotli、XZ 数据 |
 | `erofs` | `unpack`、`pack` | EROFS raw 镜像，保留扩展属性，支持 LZ4HC 打包 |
 | `ext4` | `unpack`、`pack` | ext4 raw 镜像，保留扩展属性和硬链接 |
-| `dtb` | `compile`、`decompile`、`apply` | DTS/DTSI 与 DTB/DTBO 转换，按顺序合并 overlay |
+| `dtb` | `info`、`extract`、`unpack`、`repack`、`compile`、`decompile`、`apply` | 裸 FDT 与拼接 DTB，DTS/DTSI 转换和按顺序合并 overlay |
 
 解析和编解码复用 `abootimg-oxide`、`hadris-cpio-raw`、`lp-sparse-rs`、`flate2`、`lz4_flex`、`lzma-rust2` 等 Rust 库。
 
@@ -46,7 +46,7 @@ mv split/ramdisk.new split/ramdisk
 ait boot repack split init_boot-new.img
 ```
 
-`ramdisk unpack` 将文件放在 `root/`，将 UID、GID、mode、mtime 和设备号保存在 `metadata.json`。修改归档权限或所有者时编辑该文件。设备节点等特殊条目只记录在元数据中，从中删除对应条目即可移除。归档路径须为 UTF-8。同一工作目录中的路径须唯一。
+`ramdisk unpack` 将文件放在 `root/`，将 UID、GID、mode、mtime 和设备号保存在 `metadata.json`。修改归档权限或所有者时编辑该文件。设备节点等特殊条目只记录在元数据中，从中删除对应条目即可移除。归档路径须为 UTF-8。重复的目录记录合并为一个目录，以最后一条记录为准。其他条目须使用唯一路径。
 
 `ramdisk pack` 默认沿用解包时检测到的压缩格式，可用 `--format` 覆盖。也可以直接从普通目录打包，例如 `ait ramdisk pack ./root ramdisk.cpio --tree --format raw`。
 
@@ -98,14 +98,20 @@ Sparse 编码默认使用 4096 字节块，raw 输入长度必须为块大小的
 ait dtb compile board.dts board.dtb --symbols -i include/
 ait dtb compile overlay.dts overlay.dtbo --symbols
 ait dtb apply board.dtb board-merged.dtb overlay.dtbo
+ait dtb apply dtb.img board-merged.dtb 'dtbo.img#1' --base-entry 2
 ait dtb decompile board.dtb board.decoded.dts --sort
+ait dtb decompile dtb.img third.dts --entry 2
 ait dtb decompile dtbo.img first-entry.dts --entry 0
 ait dtb extract dtbo.img 0 first-entry.dtbo
+ait dtb unpack dtb.img dtb-work
+ait dtb repack dtb-work dtb-new.img
 ```
 
-`dtb info` 读取魔数，自动识别裸 FDT 和 Android DT 表。`extract` 默认解码表条目的 zlib、gzip 或 LZ4 压缩，可用 `--raw` 读取原始条目。
+`dtb info` 自动识别裸 FDT、拼接 FDT 和 Android DT 表。拼接镜像解包后按顺序生成 `dtb.N`，重打包会保留各条目原有的零填充。`extract` 默认解码表条目的 zlib、gzip 或 LZ4 压缩，可用 `--raw` 读取原始条目。处理多条目输入时，用从零开始的索引选择条目。`decompile` 使用 `--entry`，`apply` 使用 `--base-entry` 和 `'覆盖镜像#索引'`。
 
-`dtb` 从固定版本的 `third_party/dtc` Git 子模块构建 DTC，构建时需要 C 编译器、Bison 和 Flex。运行时从私有临时目录调用内嵌程序，无需安装 `dtc`。支持 DTC 原生的 `/include/` 与 `/incbin/`。使用 C `#include` 或宏的内核 DTS 须先用相应源码树的预处理配置展开。反编译保留设备树内容，原源码的注释和格式无法从 DTB 恢复。
+`apply`（别名 `merge`）按参数顺序叠加 overlay，输出所选基树合并后的一个 DTB。要更新拼接镜像，先解包，用合并结果替换对应的 `dtb.N`，再重打包。合并 Android DT 表的条目时同时启用 `dtb,dtbo` feature。
+
+`dtb` 从固定版本的 `third_party/dtc` Git 子模块构建 DTC 和 `fdtoverlay`，构建时需要 C 编译器、Bison 和 Flex。运行时从私有临时目录调用内嵌程序。支持 DTC 原生的 `/include/` 与 `/incbin/`。使用 C `#include` 或宏的内核 DTS 须先用相应源码树的预处理配置展开。反编译保留设备树内容，原源码的注释和格式无法从 DTB 恢复。
 
 ## OTA payload
 
@@ -119,17 +125,19 @@ ait payload pack custom.bin --partition boot=boot.img --partition vendor_boot=ve
 
 省略 `--partition` 会提取全部分区。提取时复用 `unpayload` 校验清单提供的 SHA-256。远程服务器需支持 HTTP Range。OTA ZIP 中以 `Stored` 保存的 `payload.bin` 可以按需读取分区数据，压缩条目会先解压到临时文件。
 
+提取默认使用可用 CPU 数量的工作线程。`--threads N` 限制分区和分区内操作共享的线程池。
+
 打包输入须为 4096 字节对齐的 raw 分区镜像。输出是包含分区及数据块 SHA-256 的全量 v2 payload，使用未压缩的 `REPLACE` 操作。正式 OTA 还需要设备对应的签名和发布元数据。
 
 ## 动态分区与旧版 OTA
 
 ```sh
 ait super info super.img
-ait super extract super.img partitions --slot 0 --partition system_a,vendor_a
+ait super extract super.img partitions --slot 0 --partition system_a,vendor_a --threads 4
 ait sdat unpack system.transfer.list system.new.dat.br system.img
 ```
 
-`super` 复用 `liblp-rs` 解析元数据，支持从单个块设备的 raw 或 sparse 镜像按名称提取分区。镜像元数据记录了分区名称，使用 `info` 可以查看所选槽位中的名称。省略 `--partition` 会提取全部分区。`super_empty.img` 可用 `info` 查看布局。
+`super` 复用 `liblp-rs` 解析元数据，支持从单个块设备的 raw 或 sparse 镜像按名称提取分区。使用 `info` 查看所选槽位中的分区名称和 `super_empty.img` 布局。省略 `--partition` 会提取全部分区。多个分区默认并行提取，`--threads N` 控制最多同时提取几个分区。
 
 `sdat` 接收全量 OTA 中成对的 transfer list 和数据文件。默认按扩展名识别 `.br` 和 `.xz`，也可以用 `--format raw|brotli|xz` 指定。增量 block OTA 需要原始分区以及补丁数据。
 

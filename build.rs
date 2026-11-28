@@ -7,7 +7,6 @@ fn main() {
 fn build_dtc() {
     use std::{env, fs, path::PathBuf, process::Command};
 
-    // DTC runs as a separate program even when included in the ait executable.
     const SOURCES: &[&str] = &[
         "checks.c",
         "data.c",
@@ -18,6 +17,18 @@ fn build_dtc() {
         "srcpos.c",
         "treesource.c",
         "util.c",
+    ];
+    const LIBFDT_SOURCES: &[&str] = &[
+        "fdt.c",
+        "fdt_ro.c",
+        "fdt_wip.c",
+        "fdt_sw.c",
+        "fdt_rw.c",
+        "fdt_strerror.c",
+        "fdt_empty_tree.c",
+        "fdt_addresses.c",
+        "fdt_overlay.c",
+        "fdt_check.c",
     ];
     let source = PathBuf::from("third_party/dtc");
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
@@ -37,7 +48,7 @@ fn build_dtc() {
         Command::new("bison")
             .arg("--defines")
             .arg("-o")
-            .arg(output.join("dtc-parser.c"))
+            .arg(output.join("dtc-parser.tab.c"))
             .arg(source.join("dtc-parser.y")),
         "generate DTC parser",
     );
@@ -50,27 +61,44 @@ fn build_dtc() {
     );
     fs::write(
         output.join("version_gen.h"),
-        "#define DTC_VERSION \"DTC 1.7.0\"\n",
+        "#define DTC_VERSION \"DTC 1.8.1\"\n",
     )
     .expect("write DTC version header");
 
     let compiler = cc::Build::new().opt_level(2).debug(false).get_compiler();
-    run(
-        compiler
-            .to_command()
+    let command = || {
+        let mut command = compiler.to_command();
+        command
             .args(["-DNO_YAML", "-D_GNU_SOURCE"])
             .arg("-I")
             .arg(&source)
             .arg("-I")
             .arg(source.join("libfdt"))
             .arg("-I")
-            .arg(&output)
+            .arg(&output);
+        command
+    };
+    run(
+        command()
             .args(SOURCES.iter().map(|file| source.join(file)))
-            .arg(output.join("dtc-parser.c"))
+            .arg(output.join("dtc-parser.tab.c"))
             .arg(output.join("dtc-lexer.c"))
             .arg("-o")
             .arg(output.join("ait-dtc")),
         "build embedded DTC",
+    );
+    run(
+        command()
+            .arg(source.join("fdtoverlay.c"))
+            .arg(source.join("util.c"))
+            .args(
+                LIBFDT_SOURCES
+                    .iter()
+                    .map(|file| source.join("libfdt").join(file)),
+            )
+            .arg("-o")
+            .arg(output.join("ait-fdtoverlay")),
+        "build embedded fdtoverlay",
     );
 }
 

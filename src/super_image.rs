@@ -1,8 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    io::{self, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
+    thread,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -14,6 +16,7 @@ use liblp::{
 use lp_sparse::{
     CHUNK_HEADER_SIZE, SparseChunk, SparseReader, is_sparse_image, read_sparse_header,
 };
+use rayon::prelude::*;
 
 use crate::files;
 
@@ -40,6 +43,9 @@ enum Command {
         /// Extract only these partitions (repeatable or comma-separated)
         #[arg(short, long, value_delimiter = ',')]
         partition: Vec<String>,
+        /// Limit workers extracting separate partitions (defaults to available CPUs)
+        #[arg(long)]
+        threads: Option<NonZeroUsize>,
     },
 }
 
@@ -57,14 +63,17 @@ pub fn run(args: Args) -> Result<()> {
             directory,
             slot,
             partition,
+            threads,
         } => {
             let mut input = BufReader::new(files::open(&image)?);
             ensure!(
                 !metadata_only(&mut input)?,
                 "metadata-only super image has no partition data"
             );
-            with_image(input, slot, |metadata, input, size| {
-                extract(&metadata, input, size, &directory, &partition)
+            with_image(input, slot, |metadata, size, chunks| {
+                extract(
+                    &metadata, &image, size, chunks, &directory, &partition, threads,
+                )
             })
         }
     }
@@ -77,22 +86,19 @@ fn metadata_only(input: &mut (impl Read + Seek)) -> Result<bool> {
     Ok(u32::from_le_bytes(magic) == LP_METADATA_GEOMETRY_MAGIC)
 }
 
-trait ReadSeek: Read + Seek {}
-impl<T: Read + Seek> ReadSeek for T {}
-
 fn with_image(
     mut input: BufReader<File>,
     slot: u32,
-    operation: impl FnOnce(LpMetadata, &mut dyn ReadSeek, u64) -> Result<()>,
+    operation: impl FnOnce(LpMetadata, u64, Option<&[SparseChunk]>) -> Result<()>,
 ) -> Result<()> {
     let file_size = input.get_ref().metadata()?.len();
-    let (mut input, size): (Box<dyn ReadSeek>, _) = if is_sparse_image(&mut input)? {
+    if is_sparse_image(&mut input)? {
         let header = read_sparse_header(&mut input)?;
         ensure!(
             u64::from(header.total_chunks.get()) <= file_size / CHUNK_HEADER_SIZE as u64,
             "sparse chunk table exceeds input size"
         );
-        let sparse = SparseReader::open(input)?;
+        let mut sparse = SparseReader::open(input)?;
         ensure!(
             sparse.chunks().iter().all(|chunk| match chunk {
                 SparseChunk::Raw {
@@ -107,12 +113,16 @@ fn with_image(
             "truncated sparse raw chunk"
         );
         let size = sparse.total_size();
-        (Box::new(sparse), size)
+        let metadata = full_metadata(&mut sparse, slot, size)?;
+        operation(metadata, size, Some(sparse.chunks()))
     } else {
-        (Box::new(input), file_size)
-    };
+        let metadata = full_metadata(&mut input, slot, file_size)?;
+        operation(metadata, file_size, None)
+    }
+}
 
-    let geometry = read_logical_partition_geometry(&mut input)?;
+fn full_metadata(input: &mut (impl Read + Seek), slot: u32, size: u64) -> Result<LpMetadata> {
+    let geometry = read_logical_partition_geometry(input)?;
     let metadata_bytes =
         u64::from(geometry.metadata_max_size) * u64::from(geometry.metadata_slot_count);
     let reserved = get_total_metadata_size(0, 0);
@@ -120,8 +130,7 @@ fn with_image(
         metadata_bytes <= size.saturating_sub(reserved) / 2,
         "super metadata region exceeds image size"
     );
-    let metadata = read_metadata_from_reader(&mut input, slot)?;
-    operation(metadata, input.as_mut(), size)
+    Ok(read_metadata_from_reader(input, slot)?)
 }
 
 fn info(metadata: &LpMetadata) -> Result<()> {
@@ -169,10 +178,12 @@ fn sector_bytes(sectors: u64) -> Result<u64> {
 
 fn extract(
     metadata: &LpMetadata,
-    input: &mut dyn ReadSeek,
+    image: &Path,
     image_size: u64,
+    chunks: Option<&[SparseChunk]>,
     directory: &Path,
     selection: &[String],
+    threads: Option<NonZeroUsize>,
 ) -> Result<()> {
     ensure!(
         metadata.block_devices.len() == 1,
@@ -200,31 +211,49 @@ fn extract(
     } else {
         selection.iter().map(String::as_str).collect()
     };
-    for name in &selected {
-        ensure!(
-            partitions.contains_key(name),
-            "unknown logical partition {name:?}"
-        );
-    }
+    let jobs = selected
+        .into_iter()
+        .map(|name| {
+            partitions
+                .get(name)
+                .copied()
+                .with_context(|| format!("unknown logical partition {name:?}"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let workers = threads
+        .or_else(|| thread::available_parallelism().ok())
+        .map_or(1, NonZeroUsize::get)
+        .min(jobs.len());
     files::directory(directory, |directory| {
-        for name in selected {
-            let mut output = File::create_new(directory.join(format!("{name}.img")))?;
-            write_partition(metadata, partitions[name], input, image_size, &mut output)
-                .with_context(|| format!("extract logical partition {name:?}"))?;
+        let extract = |&part: &&LpMetadataPartition| -> Result<()> {
+            let mut input = files::open(image)?;
+            let mut output = File::create_new(directory.join(format!("{}.img", part.name)))?;
+            write_partition(metadata, part, &mut input, image_size, chunks, &mut output)
+                .with_context(|| format!("extract logical partition {:?}", part.name))
+        };
+        if workers <= 1 {
+            jobs.iter().try_for_each(extract)
+        } else {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .context("create super extraction workers")?;
+            pool.install(|| jobs.par_iter().try_for_each(extract))
         }
-        Ok(())
     })
 }
 
 fn write_partition(
     metadata: &LpMetadata,
     part: &LpMetadataPartition,
-    input: &mut dyn ReadSeek,
+    input: &mut File,
     image_size: u64,
+    chunks: Option<&[SparseChunk]>,
     output: &mut File,
 ) -> Result<()> {
     let device = &metadata.block_devices[0];
     let mut position = 0u64;
+    let mut fill_buffer = vec![0; chunks.map_or(0, |_| 64 * 1024)];
     for extent in extents(metadata, part) {
         let size = sector_bytes(extent.num_sectors)?;
         position = position
@@ -233,18 +262,17 @@ fn write_partition(
         match extent.target_type {
             LP_TARGET_TYPE_LINEAR => {
                 let start = sector_bytes(extent.target_data)?;
+                let end = start.checked_add(size).context("linear extent overflow")?;
                 ensure!(
                     extent.target_data >= device.first_logical_sector
-                        && start
-                            .checked_add(size)
-                            .is_some_and(|end| end <= image_size.min(device.size)),
+                        && end <= image_size.min(device.size),
                     "linear extent exceeds the available block device data"
                 );
-                input.seek(SeekFrom::Start(start))?;
-                ensure!(
-                    io::copy(&mut (&mut *input).take(size), output)? == size,
-                    "truncated extent"
-                );
+                if let Some(chunks) = chunks {
+                    copy_sparse(input, output, chunks, start, end, &mut fill_buffer)?;
+                } else {
+                    copy_raw(input, output, start, size)?;
+                }
             }
             LP_TARGET_TYPE_ZERO => {
                 output.seek(SeekFrom::Start(position))?;
@@ -253,5 +281,53 @@ fn write_partition(
         }
     }
     output.set_len(position)?;
+    Ok(())
+}
+
+fn copy_raw(input: &mut File, output: &mut File, start: u64, size: u64) -> Result<()> {
+    input.seek(SeekFrom::Start(start))?;
+    ensure!(
+        io::copy(&mut input.take(size), output)? == size,
+        "truncated extent"
+    );
+    Ok(())
+}
+
+fn copy_sparse(
+    input: &mut File,
+    output: &mut File,
+    chunks: &[SparseChunk],
+    mut start: u64,
+    end: u64,
+    buffer: &mut [u8],
+) -> Result<()> {
+    let first = chunks.partition_point(|chunk| chunk.output_offset() + chunk.byte_len() <= start);
+    for chunk in &chunks[first..] {
+        if start == end {
+            break;
+        }
+        let offset = chunk.output_offset();
+        ensure!(offset <= start, "unmapped sparse extent");
+        let next = end.min(offset + chunk.byte_len());
+        let size = next - start;
+        match *chunk {
+            SparseChunk::Raw { data_offset, .. } => {
+                copy_raw(input, output, data_offset + (start - offset), size)?;
+            }
+            SparseChunk::DontCare { .. } => output.seek_relative(i64::try_from(size)?)?,
+            SparseChunk::Fill { mut fill_bytes, .. } => {
+                fill_bytes.rotate_left(((start - offset) % 4) as usize);
+                buffer.as_chunks_mut::<4>().0.fill(fill_bytes);
+                let mut left = size;
+                while left > 0 {
+                    let len = left.min(buffer.len() as u64) as usize;
+                    output.write_all(&buffer[..len])?;
+                    left -= len as u64;
+                }
+            }
+        }
+        start = next;
+    }
+    ensure!(start == end, "truncated sparse extent");
     Ok(())
 }

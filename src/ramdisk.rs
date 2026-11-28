@@ -265,8 +265,8 @@ fn is_special(kind: u32) -> bool {
 }
 
 fn scan(input: &mut impl BufRead, root: Option<&Path>) -> Result<Vec<Entry>> {
-    let mut entries = Vec::new();
-    let mut paths = HashSet::new();
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut paths = HashMap::<String, usize>::new();
     let mut groups = ArchiveLinks::new();
     let mut buffer = vec![0; 65536];
     let mut saw_header = false;
@@ -303,11 +303,17 @@ fn scan(input: &mut impl BufRead, root: Option<&Path>) -> Result<Vec<Entry>> {
         }
 
         if let Some(root) = root {
-            ensure!(
-                paths.insert(entry.path.clone()),
-                "duplicate CPIO path {:?}",
-                entry.path
-            );
+            if let Some(&index) = paths.get(&entry.path) {
+                ensure!(
+                    kind == S_IFDIR && entries[index].kind() == S_IFDIR,
+                    "duplicate CPIO path {:?}",
+                    entry.path
+                );
+                transfer(input, &mut io::sink(), &fields, crc, &mut buffer)?;
+                entries[index] = entry;
+                continue;
+            }
+            paths.insert(entry.path.clone(), entries.len());
             parents(root, &entry.path)?;
             let path = root.join(&entry.path);
             match kind {

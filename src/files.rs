@@ -70,6 +70,7 @@ pub fn write_named(
 #[cfg(any(
     feature = "avb",
     feature = "boot",
+    all(feature = "dtb", unix),
     feature = "dtbo",
     feature = "erofs",
     feature = "ext4",

@@ -81,8 +81,7 @@ pub(super) fn info(input: File) -> Result<()> {
     inspect(input, None)
 }
 
-pub(super) fn unpack(path: &Path, directory: &Path) -> Result<()> {
-    let input = files::open(path)?;
+pub(super) fn unpack(input: File, directory: &Path) -> Result<()> {
     files::directory(directory, |dir| inspect(input, Some(dir)))
 }
 
@@ -186,10 +185,19 @@ impl Entry {
     }
 }
 
-pub(super) fn extract(path: &Path, index: u32, output: &mut File, raw: bool) -> Result<()> {
-    let mut input = files::open(path)?;
+pub(super) fn extract(
+    mut input: File,
+    index: Option<u32>,
+    output: &mut impl Write,
+    raw: bool,
+) -> Result<()> {
     let table = Table::read(&mut input)?;
     check_range(0, table.total, input.metadata()?.len(), "DT image")?;
+    let index = match index {
+        Some(index) => index,
+        None if table.count == 1 => 0,
+        None => anyhow::bail!("DT table has {} entries, select an entry", table.count),
+    };
     let Entry {
         offset,
         size,

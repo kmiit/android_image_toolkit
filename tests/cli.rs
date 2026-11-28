@@ -85,32 +85,33 @@ fn malformed_sparse_checksum_does_not_publish_output() {
 }
 
 #[cfg(all(feature = "ramdisk", unix))]
-#[test]
-fn ramdisk_rejects_paths_beneath_symlinks() {
+fn cpio_record(archive: &mut Vec<u8>, name: &str, mode: u32, data: &[u8]) {
     use hadris_cpio_raw::{NEWC_HEADER_LEN, NewcFields, NewcHeader};
 
-    fn record(archive: &mut Vec<u8>, name: &str, mode: u32, data: &[u8]) {
-        let fields = NewcFields {
-            mode,
-            nlink: 1,
-            namesize: (name.len() + 1) as u32,
-            filesize: data.len() as u32,
-            ..Default::default()
-        };
-        archive.extend_from_slice(&NewcHeader::new(&fields).0);
-        archive.extend_from_slice(name.as_bytes());
-        let header = NEWC_HEADER_LEN + name.len() + 1;
-        archive.extend_from_slice(&[0; 4][..1 + (4 - header % 4) % 4]);
-        archive.extend_from_slice(data);
-        archive.extend_from_slice(&[0; 3][..(4 - data.len() % 4) % 4]);
-    }
+    let fields = NewcFields {
+        mode,
+        nlink: 1,
+        namesize: (name.len() + 1) as u32,
+        filesize: data.len() as u32,
+        ..Default::default()
+    };
+    archive.extend_from_slice(&NewcHeader::new(&fields).0);
+    archive.extend_from_slice(name.as_bytes());
+    let header = NEWC_HEADER_LEN + name.len() + 1;
+    archive.extend_from_slice(&[0; 4][..1 + (4 - header % 4) % 4]);
+    archive.extend_from_slice(data);
+    archive.extend_from_slice(&[0; 3][..(4 - data.len() % 4) % 4]);
+}
 
+#[cfg(all(feature = "ramdisk", unix))]
+#[test]
+fn ramdisk_rejects_paths_beneath_symlinks() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let mut archive = Vec::new();
-    record(&mut archive, "link", 0o120777, b"../..");
-    record(&mut archive, "link/escaped", 0o100644, b"contents");
-    record(&mut archive, "TRAILER!!!", 0, b"");
+    cpio_record(&mut archive, "link", 0o120777, b"../..");
+    cpio_record(&mut archive, "link/escaped", 0o100644, b"contents");
+    cpio_record(&mut archive, "TRAILER!!!", 0, b"");
     fs::write(dir.join("input.cpio"), archive).unwrap();
 
     assert!(
@@ -120,6 +121,43 @@ fn ramdisk_rejects_paths_beneath_symlinks() {
     );
     assert!(!dir.join("escaped").exists());
     assert!(!dir.join("output").exists());
+}
+
+#[cfg(all(feature = "ramdisk", unix))]
+#[test]
+fn ramdisk_coalesces_repeated_directories_and_rejects_type_conflicts() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut archive = Vec::new();
+    cpio_record(&mut archive, "dev", 0o40700, b"");
+    cpio_record(&mut archive, "dev/file", 0o100600, b"contents");
+    cpio_record(&mut archive, "./dev", 0o40755, b"");
+    let mut conflict = archive.clone();
+    cpio_record(&mut archive, "TRAILER!!!", 0, b"");
+    cpio_record(&mut conflict, "dev", 0o100600, b"conflict");
+    cpio_record(&mut conflict, "TRAILER!!!", 0, b"");
+    fs::write(dir.join("input.cpio"), archive).unwrap();
+    fs::write(dir.join("conflict.cpio"), conflict).unwrap();
+
+    succeeds(dir, &["ramdisk", "unpack", "input.cpio", "work"]);
+    succeeds(dir, &["ramdisk", "pack", "work", "rebuilt.cpio"]);
+    succeeds(dir, &["ramdisk", "unpack", "rebuilt.cpio", "verify"]);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("verify/metadata.json")).unwrap()).unwrap();
+    let entries = manifest["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["path"], "dev");
+    assert_eq!(entries[0]["mode"], 0o40755);
+    assert_eq!(
+        fs::read(dir.join("verify/root/dev/file")).unwrap(),
+        b"contents"
+    );
+    assert!(
+        !ait(dir, &["ramdisk", "unpack", "conflict.cpio", "conflict"])
+            .status
+            .success()
+    );
+    assert!(!dir.join("conflict").exists());
 }
 
 #[cfg(feature = "boot")]

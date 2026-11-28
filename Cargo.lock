@@ -39,6 +39,7 @@ dependencies = [
  "lz4_flex 0.14.2",
  "lzma-rust2",
  "prost",
+ "rayon",
  "rust-fs-core 0.5.1",
  "rust-fs-erofs",
  "rust-fs-ext4",
@@ -449,9 +450,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92bf83b2e0ec7e0c267f6fea4f49c1beab10d65f9c04532edcebeb7a4a0cc1d6"
 dependencies = [
- "indexmap",
  "thiserror",
- "twox-hash",
  "zerocopy",
  "zerocopy-derive",
 ]

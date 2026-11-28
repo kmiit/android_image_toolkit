@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs::{self, File},
     io::{Read, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -7,20 +7,63 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use dtoolkit::{
-    Node,
-    fdt::Fdt,
-    model::{DeviceTree, overlay::OverlayApplier},
-};
+use dtoolkit::{Node, fdt::Fdt};
 
 use crate::files;
 
 const DTC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ait-dtc"));
+const FDTOVERLAY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ait-fdtoverlay"));
 
-pub(super) fn info(mut input: std::fs::File) -> Result<()> {
+struct Blob<'a> {
+    data: &'a [u8],
+    stored: &'a [u8],
+}
+
+fn blobs(mut bytes: &[u8]) -> Result<Vec<Blob<'_>>> {
+    let mut result = Vec::new();
+    while !bytes.is_empty() {
+        let header = bytes.get(..8).context("truncated FDT header")?;
+        ensure!(
+            u32::from_be_bytes(header[..4].try_into()?) == super::FDT_MAGIC,
+            "expected FDT magic at entry {}",
+            result.len()
+        );
+        let size = u32::from_be_bytes(header[4..8].try_into()?) as usize;
+        ensure!(
+            (28..=bytes.len()).contains(&size),
+            "invalid FDT size at entry {}",
+            result.len()
+        );
+        let padding = bytes[size..].iter().take_while(|&&b| b == 0).count();
+        let end = size + padding;
+        result.push(Blob {
+            data: &bytes[..size],
+            stored: &bytes[..end],
+        });
+        bytes = &bytes[end..];
+    }
+    ensure!(!result.is_empty(), "empty FDT image");
+    Ok(result)
+}
+
+pub(super) fn info(mut input: File) -> Result<()> {
     let mut bytes = Vec::new();
     input.read_to_end(&mut bytes)?;
-    let tree = Fdt::new(&bytes).context("parse flattened device tree")?;
+    let entries = blobs(&bytes)?;
+    if entries.len() > 1 {
+        println!("Concatenated FDT image, {} entries", entries.len());
+    }
+    for (index, entry) in entries.iter().enumerate() {
+        if entries.len() > 1 {
+            print!("{index}: ");
+        }
+        info_blob(entry.data)?;
+    }
+    Ok(())
+}
+
+fn info_blob(bytes: &[u8]) -> Result<()> {
+    let tree = Fdt::new(bytes).context("parse flattened device tree")?;
     let kind = if tree.find_node("/__fixups__").is_some()
         || tree
             .root()
@@ -42,6 +85,77 @@ pub(super) fn info(mut input: std::fs::File) -> Result<()> {
         tree.memory_reservations().count()
     );
     Ok(())
+}
+
+pub(super) fn extract(
+    mut input: File,
+    index: Option<u32>,
+    output: &mut impl Write,
+    raw: bool,
+) -> Result<()> {
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes)?;
+    let entries = blobs(&bytes)?;
+    let index = match index {
+        Some(index) => index as usize,
+        None if entries.len() == 1 => 0,
+        None => anyhow::bail!("image has {} FDTs, select an entry", entries.len()),
+    };
+    let entry = entries
+        .get(index)
+        .with_context(|| format!("FDT index {index} out of range ({} entries)", entries.len()))?;
+    output.write_all(if raw { entry.stored } else { entry.data })?;
+    Ok(())
+}
+
+pub(super) fn unpack(mut input: File, directory: &Path) -> Result<()> {
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes)?;
+    let entries = blobs(&bytes)?;
+    files::directory(directory, |directory| {
+        for (index, entry) in entries.iter().enumerate() {
+            let mut output = File::create_new(directory.join(format!("dtb.{index}")))?;
+            output.write_all(entry.stored)?;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn repack(directory: &Path, output: &Path) -> Result<()> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some(index) = name.to_str().and_then(|name| name.strip_prefix("dtb.")) {
+            paths.push((
+                index.parse::<usize>().context("invalid DTB entry number")?,
+                entry.path(),
+            ));
+        }
+    }
+    paths.sort_unstable_by_key(|(index, _)| *index);
+    ensure!(!paths.is_empty(), "workspace has no dtb.N entries");
+    files::write(output, |output| {
+        let mut bytes = Vec::new();
+        for (expected, (index, path)) in paths.into_iter().enumerate() {
+            ensure!(
+                index == expected,
+                "expected one DTB entry with index {expected}"
+            );
+            bytes.clear();
+            files::open(&path)?.read_to_end(&mut bytes)?;
+            ensure!(
+                blobs(&bytes)
+                    .with_context(|| format!("read {}", path.display()))?
+                    .len()
+                    == 1,
+                "{} must contain a single FDT",
+                path.display()
+            );
+            output.write_all(&bytes)?;
+        }
+        Ok(())
+    })
 }
 
 pub(super) fn compile(
@@ -68,37 +182,62 @@ pub(super) fn compile(
     })
 }
 
-pub(super) fn decompile(input: &Path, output: &Path, sort: bool) -> Result<()> {
-    execute(input, output, ["dtb", "dts"], |command| {
+pub(super) fn decompile(bytes: &[u8], output: &Path, sort: bool) -> Result<()> {
+    let mut input = tempfile::NamedTempFile::new()?;
+    input.write_all(bytes)?;
+    execute(input.path(), output, ["dtb", "dts"], |command| {
         if sort {
             command.arg("-s");
         }
     })
 }
 
-pub(super) fn apply(base: &Path, output: &Path, overlays: &[PathBuf]) -> Result<()> {
-    let mut bytes = Vec::new();
-    files::open(base)?.read_to_end(&mut bytes)?;
-    let base_tree = Fdt::new(&bytes).with_context(|| format!("parse {}", base.display()))?;
-    let boot_cpu = base_tree.boot_cpuid_phys();
-    let mut tree = DeviceTree::from_fdt(&base_tree);
-    let mut applier = OverlayApplier::new(&mut tree);
-    for overlay in overlays {
-        bytes.clear();
-        files::open(overlay)?.read_to_end(&mut bytes)?;
-        let overlay_tree =
-            Fdt::new(&bytes).with_context(|| format!("parse {}", overlay.display()))?;
-        applier
-            .apply_overlay(&overlay_tree)
-            .with_context(|| format!("apply {}", overlay.display()))?;
-    }
-    let mut result = tree.to_dtb();
-    // The model stores the node tree and reserve map. Keep the base header's boot CPU.
-    result[28..32].copy_from_slice(&boot_cpu.to_be_bytes());
+pub(super) fn apply(
+    base: &[u8],
+    output: &Path,
+    overlays: impl Iterator<Item = Result<(PathBuf, Vec<u8>)>>,
+) -> Result<()> {
+    let base = blobs(base).context("parse base device tree")?;
+    ensure!(base.len() == 1, "the selected base must contain one FDT");
     files::write(output, |output| {
-        output.write_all(&result)?;
+        let directory = tempfile::Builder::new()
+            .prefix("ait-fdtoverlay-")
+            .tempdir()?;
+        let base_path = directory.path().join("base.dtb");
+        fs::write(&base_path, base[0].data)?;
+        let mut command = embedded_command(directory.path(), "fdtoverlay", FDTOVERLAY)?;
+        command.arg("-i").arg(base_path).args(["-o", "-", "--"]);
+        let mut sources = Vec::new();
+        for (index, overlay) in overlays.enumerate() {
+            let (path, bytes) = overlay?;
+            let trees = blobs(&bytes).with_context(|| format!("parse {}", path.display()))?;
+            ensure!(
+                trees.len() == 1,
+                "each selected overlay must contain one FDT"
+            );
+            let temporary = directory.path().join(format!("overlay-{index}.dtbo"));
+            fs::write(&temporary, trees[0].data)?;
+            command.arg(temporary);
+            sources.push(path);
+        }
+        let status = command
+            .stdin(Stdio::null())
+            .stdout(output.try_clone()?)
+            .status()
+            .context("run embedded fdtoverlay")?;
+        ensure!(
+            status.success(),
+            "device tree overlays {sources:?} failed with {status}"
+        );
         Ok(())
     })
+}
+
+fn embedded_command(directory: &Path, name: &str, binary: &[u8]) -> Result<Command> {
+    let tool = directory.join(name);
+    fs::write(&tool, binary)?;
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+    Ok(Command::new(tool))
 }
 
 fn execute(
@@ -111,10 +250,7 @@ fn execute(
     files::open(&input)?;
     files::write(output, |output| {
         let directory = tempfile::Builder::new().prefix("ait-dtc-").tempdir()?;
-        let tool = directory.path().join("dtc");
-        fs::write(&tool, DTC)?;
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
-        let mut command = Command::new(&tool);
+        let mut command = embedded_command(directory.path(), "dtc", DTC)?;
         command.args(["-I", from, "-O", to, "-o", "-"]);
         configure(&mut command);
         let status = command

@@ -77,6 +77,64 @@ fn dtb_round_trips_includes_symbols_and_memory_reservations() {
 }
 
 #[test]
+fn dtb_round_trips_concatenated_entries_with_padding() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ait"))
+            .current_dir(dir)
+            .arg("dtb")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for (dts, dtb, model) in [
+        ("first.dts", "first.dtb", "first"),
+        ("last.dts", "last.dtb", "last"),
+    ] {
+        fs::write(
+            dir.join(dts),
+            format!("/dts-v1/; / {{ model = \"{model}\"; }};"),
+        )
+        .unwrap();
+        let result = run(&["compile", dts, dtb]);
+        assert!(result.status.success(), "{result:?}");
+    }
+    let first = fs::read(dir.join("first.dtb")).unwrap();
+    let last = fs::read(dir.join("last.dtb")).unwrap();
+    let image = [first.as_slice(), &[0; 8], last.as_slice(), &[0; 4]].concat();
+    fs::write(dir.join("bundle.dtb"), &image).unwrap();
+    assert!(
+        !run(&["decompile", "bundle.dtb", "ambiguous.dts"])
+            .status
+            .success()
+    );
+    assert!(!dir.join("ambiguous.dts").exists());
+    for args in [
+        &["unpack", "bundle.dtb", "parts"][..],
+        &["repack", "parts", "rebuilt.dtb"],
+        &["extract", "bundle.dtb", "1", "last-extracted.dtb"],
+        &[
+            "decompile",
+            "bundle.dtb",
+            "last-decoded.dts",
+            "--entry",
+            "1",
+        ],
+    ] {
+        let result = run(args);
+        assert!(result.status.success(), "{result:?}");
+    }
+    assert_eq!(fs::read(dir.join("rebuilt.dtb")).unwrap(), image);
+    assert_eq!(fs::read(dir.join("last-extracted.dtb")).unwrap(), last);
+    assert!(
+        fs::read_to_string(dir.join("last-decoded.dts"))
+            .unwrap()
+            .contains("\"last\"")
+    );
+}
+
+#[test]
 fn dtb_applies_symbol_fixups_and_preserves_the_base_header() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path();
@@ -85,7 +143,11 @@ fn dtb_applies_symbol_fixups_and_preserves_the_base_header() {
         r#"/dts-v1/;
 /memreserve/ 0x10000 0x100;
 / {
-    device: peripheral { status = "disabled"; };
+    device: peripheral {
+        status = "disabled";
+        existing-ref = <&existing>;
+        existing: existing { marker = <0x1234>; };
+    };
 };"#,
     )
     .unwrap();
@@ -96,6 +158,8 @@ fn dtb_applies_symbol_fixups_and_preserves_the_base_header() {
 &device {
     status = "okay";
     child-ref = <&child>;
+    overlay-existing-ref = <&overlay_existing>;
+    overlay_existing: existing { marker = <0x4321>; };
     child: child {
         marker = <0xabcd>;
     };
@@ -166,6 +230,38 @@ fn dtb_applies_symbol_fixups_and_preserves_the_base_header() {
         .value_as::<u32>()
         .unwrap();
     assert_eq!(marker, 0xf00d);
+    let original_base = fs::read(path.join("base.dtb")).unwrap();
+    let original_tree = Fdt::new(&original_base).unwrap();
+    let original_handle = original_tree
+        .find_node("/peripheral/existing")
+        .unwrap()
+        .property("phandle")
+        .unwrap()
+        .value_as::<u32>()
+        .unwrap();
+    let existing = tree.find_node("/peripheral/existing").unwrap();
+    assert_eq!(
+        existing
+            .property("marker")
+            .unwrap()
+            .value_as::<u32>()
+            .unwrap(),
+        0x4321
+    );
+    assert_eq!(
+        existing
+            .property("phandle")
+            .unwrap()
+            .value_as::<u32>()
+            .unwrap(),
+        original_handle
+    );
+    for prop in ["existing-ref", "overlay-existing-ref"] {
+        assert_eq!(
+            device.property(prop).unwrap().value_as::<u32>().unwrap(),
+            original_handle
+        );
+    }
     assert_eq!(
         device
             .property("child-ref")
@@ -174,6 +270,71 @@ fn dtb_applies_symbol_fixups_and_preserves_the_base_header() {
             .unwrap(),
         phandle
     );
+
+    #[cfg(feature = "dtbo")]
+    {
+        use std::io::Write;
+
+        let base = fs::read(path.join("base.dtb")).unwrap();
+        let mut bases = base.clone();
+        bases[28..32].copy_from_slice(&1u32.to_be_bytes());
+        bases.extend_from_slice(&base);
+        fs::write(path.join("bases.dtb"), bases).unwrap();
+
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        zlib.write_all(&fs::read(path.join("overlay.dtbo")).unwrap())
+            .unwrap();
+        let compressed = zlib.finish().unwrap();
+        let second = fs::read(path.join("second.dtbo")).unwrap();
+        let mut table = Vec::new();
+        for word in [
+            0xd7b7ab1e,
+            (96 + second.len() + compressed.len()) as u32,
+            32,
+            32,
+            2,
+            32,
+            2048,
+            1,
+            second.len() as u32,
+            96,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            compressed.len() as u32,
+            (96 + second.len()) as u32,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+        ] {
+            table.extend_from_slice(&word.to_be_bytes());
+        }
+        table.extend_from_slice(&second);
+        table.extend_from_slice(&compressed);
+        fs::write(path.join("overlays.img"), table).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_ait"))
+            .current_dir(path)
+            .args([
+                "dtb",
+                "merge",
+                "bases.dtb",
+                "merged-table.dtb",
+                "overlays.img#1",
+                "overlays.img#0",
+                "--base-entry",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fs::read(path.join("merged-table.dtb")).unwrap(), blob);
+    }
 }
 
 #[cfg(feature = "dtbo")]

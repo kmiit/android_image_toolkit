@@ -1,8 +1,11 @@
 use std::{
-    io::{Read, Seek},
+    fs::File,
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
 };
 
+#[cfg(all(feature = "dtb", unix))]
+use anyhow::Context;
 use anyhow::Result;
 
 use crate::files;
@@ -23,7 +26,7 @@ pub struct Args {
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// Inspect a raw DTB/overlay or an Android DTB/DTBO table
+    /// Inspect a raw FDT, concatenated FDTs, or an Android DT table
     Info { image: PathBuf },
     #[cfg(all(feature = "dtb", unix))]
     /// Compile DTS source into a DTB or overlay
@@ -44,41 +47,42 @@ enum Command {
         sort: bool,
     },
     #[cfg(all(feature = "dtb", unix))]
-    /// Decompile a raw DTB, an overlay, or an entry in an Android DT table
+    /// Decompile a single FDT or a selected entry from an image
     Decompile {
         image: PathBuf,
         output: PathBuf,
         /// Sort nodes and properties
         #[arg(long)]
         sort: bool,
-        #[cfg(feature = "dtbo")]
-        /// Select the zero-based entry index from an Android DT table
+        /// Select the zero-based entry index in a multi-entry image
         #[arg(long)]
         entry: Option<u32>,
     },
     #[cfg(all(feature = "dtb", unix))]
+    #[command(visible_alias = "merge")]
     /// Apply one or more overlays to a base DTB in the supplied order
     Apply {
         base: PathBuf,
         output: PathBuf,
-        #[arg(required = true)]
+        /// Overlay file, optionally followed by #INDEX to select an entry
+        #[arg(required = true, value_name = "OVERLAY[#INDEX]")]
         overlays: Vec<PathBuf>,
+        /// Select the zero-based base DTB index in a multi-entry image
+        #[arg(long)]
+        base_entry: Option<u32>,
     },
-    #[cfg(feature = "dtbo")]
-    /// Extract a single entry from an Android DT table
+    /// Extract a single entry from a device tree image
     Extract {
         image: PathBuf,
         index: u32,
         output: PathBuf,
-        /// Copy the stored entry bytes, including any compression
+        /// Copy the stored entry bytes, including compression or FDT padding
         #[arg(long)]
         raw: bool,
     },
-    #[cfg(feature = "dtbo")]
-    /// Extract an Android DT table and stored entries into a new directory
+    /// Unpack a device tree image into a new directory
     Unpack { image: PathBuf, directory: PathBuf },
-    #[cfg(feature = "dtbo")]
-    /// Rebuild an Android DT table from an unpacked directory
+    /// Rebuild a device tree image from an unpacked directory
     Repack { directory: PathBuf, image: PathBuf },
 }
 
@@ -99,47 +103,98 @@ pub fn run(args: Args) -> Result<()> {
             image,
             output,
             sort,
-            #[cfg(feature = "dtbo")]
             entry,
-        } => {
-            #[cfg(feature = "dtbo")]
-            if let Some(index) = entry {
-                let mut temp = tempfile::NamedTempFile::new()?;
-                table::extract(&image, index, temp.as_file_mut(), false)?;
-                return fdt::decompile(temp.path(), &output, sort);
-            }
-            fdt::decompile(&image, &output, sort)
-        }
+        } => fdt::decompile(&read_tree(&image, entry)?, &output, sort),
         #[cfg(all(feature = "dtb", unix))]
         Command::Apply {
             base,
             output,
             overlays,
-        } => fdt::apply(&base, &output, &overlays),
-        #[cfg(feature = "dtbo")]
+            base_entry,
+        } => {
+            let base = read_tree(&base, base_entry)?;
+            fdt::apply(&base, &output, overlays.into_iter().map(read_overlay))
+        }
         Command::Extract {
             image,
             index,
             output,
             raw,
-        } => files::write(&output, |output| table::extract(&image, index, output, raw)),
-        #[cfg(feature = "dtbo")]
-        Command::Unpack { image, directory } => table::unpack(&image, &directory),
-        #[cfg(feature = "dtbo")]
-        Command::Repack { directory, image } => table::repack(&directory, &image),
+        } => files::write(&output, |output| extract(&image, Some(index), output, raw)),
+        Command::Unpack { image, directory } => unpack(&image, &directory),
+        Command::Repack { directory, image } => repack(&directory, &image),
     }
+}
+
+fn read_magic(input: &mut File) -> Result<u32> {
+    let mut magic = [0; 4];
+    input.read_exact(&mut magic)?;
+    input.rewind()?;
+    Ok(u32::from_be_bytes(magic))
 }
 
 fn info(path: &Path) -> Result<()> {
     let mut input = files::open(path)?;
-    let mut magic = [0; 4];
-    input.read_exact(&mut magic)?;
-    input.rewind()?;
-    match u32::from_be_bytes(magic) {
+    match read_magic(&mut input)? {
         #[cfg(all(feature = "dtb", unix))]
         FDT_MAGIC => fdt::info(input),
         #[cfg(feature = "dtbo")]
         table::MAGIC => table::info(input),
         _ => anyhow::bail!("unrecognized or disabled device tree format"),
     }
+}
+
+fn extract(path: &Path, index: Option<u32>, output: &mut impl Write, raw: bool) -> Result<()> {
+    let mut input = files::open(path)?;
+    match read_magic(&mut input)? {
+        #[cfg(all(feature = "dtb", unix))]
+        FDT_MAGIC => fdt::extract(input, index, output, raw),
+        #[cfg(feature = "dtbo")]
+        table::MAGIC => table::extract(input, index, output, raw),
+        _ => anyhow::bail!("unrecognized or disabled device tree format"),
+    }
+}
+
+fn unpack(path: &Path, directory: &Path) -> Result<()> {
+    let mut input = files::open(path)?;
+    match read_magic(&mut input)? {
+        #[cfg(all(feature = "dtb", unix))]
+        FDT_MAGIC => fdt::unpack(input, directory),
+        #[cfg(feature = "dtbo")]
+        table::MAGIC => table::unpack(input, directory),
+        _ => anyhow::bail!("unrecognized or disabled device tree format"),
+    }
+}
+
+fn repack(directory: &Path, output: &Path) -> Result<()> {
+    #[cfg(all(feature = "dtbo", feature = "dtb", unix))]
+    if directory.join("header.bin").try_exists()? {
+        return table::repack(directory, output);
+    }
+    #[cfg(all(feature = "dtb", unix))]
+    return fdt::repack(directory, output);
+    #[cfg(not(all(feature = "dtb", unix)))]
+    table::repack(directory, output)
+}
+
+#[cfg(all(feature = "dtb", unix))]
+fn read_tree(path: &Path, index: Option<u32>) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    extract(path, index, &mut bytes, false).with_context(|| format!("read {}", path.display()))?;
+    Ok(bytes)
+}
+
+#[cfg(all(feature = "dtb", unix))]
+fn read_overlay(argument: PathBuf) -> Result<(PathBuf, Vec<u8>)> {
+    if let Some((path, index)) = argument
+        .to_str()
+        .and_then(|value| value.rsplit_once('#'))
+        .and_then(|(path, index)| Some((path, index.parse::<u32>().ok()?)))
+        && !argument.try_exists()?
+    {
+        let bytes = read_tree(Path::new(path), Some(index))?;
+        return Ok((argument, bytes));
+    }
+    let bytes = read_tree(&argument, None)?;
+    Ok((argument, bytes))
 }
