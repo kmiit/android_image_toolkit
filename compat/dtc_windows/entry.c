@@ -8,7 +8,8 @@ int ait_tool_main(int argc, char **argv);
 
 int main(int argc, char **argv)
 {
-    _set_fmode(_O_BINARY);
+    /* Use the default file mode exposed by older MinGW CRTs. */
+    _fmode = _O_BINARY;
     _setmode(0, _O_BINARY);
     _setmode(1, _O_BINARY);
     return ait_tool_main(argc, argv);
