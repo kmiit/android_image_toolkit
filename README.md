@@ -24,7 +24,7 @@ cargo build --release --locked --no-default-features --features boot,sparse
 | `dtbo` | `dtb info`、`extract`、`unpack`、`repack` | Android DT 表 v0–v2，`dtbo` 也是同一入口的别名 |
 | `avb` | `info`、`extract`、`strip`、`add-hash-footer` | AVB footer、内嵌或独立 VBMeta、无签名 hash footer 生成 |
 | `payload` | `list`、`extract` | 本地 `payload.bin`、OTA ZIP、HTTP(S)；支持选择分区和增量 OTA |
-| `payload-pack` | `payload pack` | 从 raw 分区生成未签名的全量 payload；包含 `payload` |
+| `payload-pack` | `payload pack` | 从 raw 分区生成未签名的全量、增量 payload 或 A/B OTA ZIP；包含 `payload` |
 | `super` | `info`、`extract` | Android 动态分区，读取 raw、sparse 和仅含元数据的 super 镜像 |
 | `sdat` | `unpack` | 全量块级 OTA，支持 transfer list v1–v4 和 raw、Brotli、XZ 数据 |
 | `erofs` | `unpack`、`pack` | EROFS raw 镜像，保留扩展属性，支持 LZ4HC 打包 |
@@ -121,13 +121,17 @@ ait payload extract payload.bin images --partition boot,init_boot
 ait payload extract 'https://example.com/ota.zip' remote-images --partition vendor_boot
 ait payload extract incremental.zip updated-images --partition system --source-dir old-images
 ait payload pack custom.bin --partition boot=boot.img --partition vendor_boot=vendor_boot.img
+ait payload pack delta.bin --source-dir old-images --partition boot=new-images/boot.img
+ait payload pack delta.zip --source-dir old-images --partition boot=new-images/boot.img --ota-metadata ota.txt
 ```
 
 省略 `--partition` 会提取全部分区。提取时复用 `unpayload` 校验清单提供的 SHA-256。远程服务器需支持 HTTP Range。OTA ZIP 中以 `Stored` 保存的 `payload.bin` 可以按需读取分区数据，压缩条目会先解压到临时文件。
 
 提取默认使用可用 CPU 数量的工作线程。`--threads N` 限制分区和分区内操作共享的线程池。
 
-打包输入须为 4096 字节对齐的 raw 分区镜像。输出是包含分区及数据块 SHA-256 的全量 v2 payload，使用未压缩的 `REPLACE` 操作。正式 OTA 还需要设备对应的签名和发布元数据。
+打包输入须为 4096 字节对齐的 raw 分区镜像。传入 `--source-dir` 时从该目录读取同名旧分区，增量 payload 用 `SOURCE_COPY` 引用同位置的相同块，变化块使用 `REPLACE`。清单记录新旧分区 SHA-256 及操作校验值。
+
+`--ota-metadata ota.txt` 生成 A/B OTA ZIP，包含 `payload.bin`、payload 校验属性和 ZIP 流式读取所需的偏移。文本使用 Android OTA 的 `KEY=VALUE` 格式，至少填写 `ota-type=AB`、`pre-device`、`post-build`、`post-build-incremental` 和 `post-timestamp`。增量 ZIP 还要填写 `pre-build` 和 `pre-build-incremental`。输出为未签名制品，正式发布须使用对应设备的 payload 签名和 OTA 签名流程，并在签名时重新生成受影响的校验和偏移。
 
 ## 动态分区与旧版 OTA
 

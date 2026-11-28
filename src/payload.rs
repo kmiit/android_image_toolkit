@@ -32,24 +32,40 @@ enum Command {
         /// Directory of original <partition>.img files for an incremental OTA
         #[arg(long)]
         source_dir: Option<PathBuf>,
-        /// Limit the number of extraction workers
+        /// Limit the shared worker pool for partitions and operations (defaults to available CPUs)
         #[arg(long)]
         threads: Option<NonZeroUsize>,
     },
     #[cfg(feature = "payload-pack")]
-    /// Build an unsigned full payload from block-aligned raw partition images
+    /// Build an unsigned full or incremental payload from raw partition images
     Pack {
         output: PathBuf,
         /// Partition name and image path as NAME=FILE. Repeat for each image.
         #[arg(short, long, required = true)]
         partition: Vec<std::ffi::OsString>,
+        /// Directory of original NAME.img files for an incremental payload
+        #[arg(long)]
+        source_dir: Option<PathBuf>,
+        /// Write an unsigned OTA ZIP using these Android build metadata properties
+        #[arg(long)]
+        ota_metadata: Option<PathBuf>,
     },
 }
 
 pub fn run(args: Args) -> Result<()> {
     match args.command {
         #[cfg(feature = "payload-pack")]
-        Command::Pack { output, partition } => pack::run(&output, &partition),
+        Command::Pack {
+            output,
+            partition,
+            source_dir,
+            ota_metadata,
+        } => pack::run(
+            &output,
+            &partition,
+            source_dir.as_deref(),
+            ota_metadata.as_deref(),
+        ),
         Command::List { input } => {
             let payload = open(&input)?;
             for partition in payload.partitions() {

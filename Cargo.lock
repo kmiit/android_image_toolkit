@@ -25,6 +25,7 @@ version = "0.1.0"
 dependencies = [
  "abootimg-oxide",
  "anyhow",
+ "base64",
  "brotli-decompressor",
  "cc",
  "clap",
@@ -50,6 +51,7 @@ dependencies = [
  "tempfile",
  "unpayload",
  "zerocopy",
+ "zip",
 ]
 
 [[package]]

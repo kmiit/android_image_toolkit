@@ -15,50 +15,79 @@ use unpayload::metadata::{
 
 use crate::files;
 
+#[path = "ota.rs"]
+mod ota;
+
 const BLOCK: usize = 4096;
 const CHUNK: usize = 2 * 1024 * 1024;
 const SPARSE_MAGIC: [u8; 4] = 0xed26ff3a_u32.to_le_bytes();
 
-pub fn run(output: &Path, partitions: &[OsString]) -> Result<()> {
+pub fn run(
+    output: &Path,
+    partitions: &[OsString],
+    source_dir: Option<&Path>,
+    ota_metadata: Option<&Path>,
+) -> Result<()> {
     let mut names = HashSet::new();
     let mut images = Vec::new();
     let mut manifest = DeltaArchiveManifest {
         block_size: Some(BLOCK as u32),
-        minor_version: Some(0),
+        minor_version: Some(if source_dir.is_some() { 3 } else { 0 }),
         ..Default::default()
     };
+    let ota = ota_metadata
+        .map(|path| ota::Metadata::read(path, source_dir.is_some()))
+        .transpose()?;
+    if let Some(ota) = &ota {
+        manifest.max_timestamp = Some(ota.timestamp());
+        manifest.security_patch_level = ota.security_patch_level().map(str::to_owned);
+    }
     let mut blob_offset = 0;
     let mut buffer = vec![0; CHUNK];
+    let mut old_buffer = source_dir.map(|_| vec![0; CHUNK]);
 
     for spec in partitions {
         let (name, path) = parse_spec(spec)?;
         ensure!(names.insert(name.clone()), "duplicate partition {name:?}");
         let mut image = files::open(Path::new(&path))?;
-        let update = describe(&mut image, name, &mut blob_offset, &mut buffer)
+        let mut source = source_dir
+            .map(|dir| files::open(&dir.join(format!("{name}.img"))))
+            .transpose()?;
+        let source = source.as_mut().zip(old_buffer.as_deref_mut());
+        let update = describe(&mut image, source, name, &mut blob_offset, &mut buffer)
             .with_context(|| format!("index {}", Path::new(&path).display()))?;
         images.push(image);
         manifest.partitions.push(update);
     }
 
-    let encoded = manifest.encode_to_vec();
-    files::write(output, |output| {
-        output.write_all(b"CrAU")?;
-        output.write_all(&2u64.to_be_bytes())?;
-        output.write_all(&(encoded.len() as u64).to_be_bytes())?;
-        output.write_all(&0u32.to_be_bytes())?;
-        output.write_all(&encoded)?;
+    let mut header = Vec::with_capacity(24 + manifest.encoded_len());
+    header.extend_from_slice(b"CrAU");
+    header.extend_from_slice(&2u64.to_be_bytes());
+    header.extend_from_slice(&(manifest.encoded_len() as u64).to_be_bytes());
+    header.extend_from_slice(&0u32.to_be_bytes());
+    manifest.encode(&mut header)?;
 
+    let mut write_data = |output: &mut dyn Write| -> Result<()> {
         for (image, partition) in images.iter_mut().zip(&manifest.partitions) {
             image.rewind()?;
             for operation in &partition.operations {
-                let chunk = &mut buffer[..operation.data_length() as usize];
+                let size = operation.dst_extents[0].num_blocks.unwrap() as usize * BLOCK;
+                let chunk = &mut buffer[..size];
                 image.read_exact(chunk)?;
+                let copied = operation.r#type() == OperationType::SourceCopy;
+                let expected = if copied {
+                    operation.src_sha256_hash()
+                } else {
+                    operation.data_sha256_hash()
+                };
                 ensure!(
-                    Sha256::digest(&*chunk).as_slice() == operation.data_sha256_hash(),
+                    Sha256::digest(&*chunk).as_slice() == expected,
                     "partition {} changed during packing",
                     partition.partition_name
                 );
-                output.write_all(chunk)?;
+                if !copied {
+                    output.write_all(chunk)?;
+                }
             }
             ensure!(
                 image.read(&mut buffer[..1])? == 0,
@@ -67,6 +96,14 @@ pub fn run(output: &Path, partitions: &[OsString]) -> Result<()> {
             );
         }
         Ok(())
+    };
+    files::write(output, |output| {
+        if let Some(ota) = ota {
+            ota.write(output, &header, blob_offset, write_data)
+        } else {
+            output.write_all(&header)?;
+            write_data(output)
+        }
     })
 }
 
@@ -95,15 +132,22 @@ fn parse_spec(spec: &OsStr) -> Result<(String, OsString)> {
 
 fn describe(
     image: &mut File,
+    source: Option<(&mut File, &mut [u8])>,
     name: String,
     blob_offset: &mut u64,
     buffer: &mut [u8],
 ) -> Result<PartitionUpdate> {
-    let size = image.metadata()?.len();
-    ensure!(
-        size > 0 && size.is_multiple_of(BLOCK as u64),
-        "raw image size must be a non-zero multiple of {BLOCK}"
-    );
+    let size = raw_size(image)?;
+    let mut source = source
+        .map(|(image, bytes)| -> Result<_> {
+            Ok((
+                raw_size(image).context("invalid source image")?,
+                Sha256::new(),
+                image,
+                bytes,
+            ))
+        })
+        .transpose()?;
     let mut digest = Sha256::new();
     let mut offset = 0;
     let mut operations = Vec::new();
@@ -111,31 +155,80 @@ fn describe(
         let length = (size - offset).min(buffer.len() as u64);
         let bytes = &mut buffer[..length as usize];
         image.read_exact(bytes)?;
-        if offset == 0 {
-            ensure!(
-                !bytes.starts_with(&SPARSE_MAGIC),
-                "convert this sparse image to raw before packing"
-            );
-        }
         digest.update(&*bytes);
-        operations.push(InstallOperation {
-            r#type: OperationType::Replace as i32,
-            data_offset: Some(*blob_offset),
-            data_length: Some(length),
-            dst_extents: vec![Extent {
-                start_block: Some(offset / BLOCK as u64),
-                num_blocks: Some(length / BLOCK as u64),
-            }],
-            data_sha256_hash: Some(Sha256::digest(&*bytes).to_vec()),
-            ..Default::default()
-        });
+        let old = if let Some((source_size, hash, source, old_buffer)) = &mut source {
+            let old_length = source_size.saturating_sub(offset).min(length) as usize;
+            let old = &mut old_buffer[..old_length];
+            source.read_exact(old)?;
+            hash.update(&*old);
+            &*old
+        } else {
+            &[]
+        };
+        let unchanged = |block: usize| {
+            let at = block * BLOCK;
+            old.get(at..at + BLOCK)
+                .is_some_and(|data| data == &bytes[at..at + BLOCK])
+        };
+        let blocks = bytes.len() / BLOCK;
+        let mut start = 0;
+        while start < blocks {
+            let copy = unchanged(start);
+            let mut end = start + 1;
+            while end < blocks && unchanged(end) == copy {
+                end += 1;
+            }
+            let data = &bytes[start * BLOCK..end * BLOCK];
+            let extent = Extent {
+                start_block: Some(offset / BLOCK as u64 + start as u64),
+                num_blocks: Some((end - start) as u64),
+            };
+            let hash = Sha256::digest(data).to_vec();
+            let mut operation = InstallOperation {
+                dst_extents: vec![extent],
+                ..Default::default()
+            };
+            if copy {
+                operation.r#type = OperationType::SourceCopy as i32;
+                operation.src_extents.push(extent);
+                operation.src_sha256_hash = Some(hash);
+            } else {
+                operation.r#type = OperationType::Replace as i32;
+                operation.data_offset = Some(*blob_offset);
+                operation.data_length = Some(data.len() as u64);
+                operation.data_sha256_hash = Some(hash);
+                *blob_offset = blob_offset
+                    .checked_add(data.len() as u64)
+                    .context("payload exceeds the format's size limit")?;
+            }
+            operations.push(operation);
+            start = end;
+        }
         offset += length;
-        *blob_offset = blob_offset
-            .checked_add(length)
-            .context("payload exceeds the format's size limit")?;
     }
+    let old_partition_info = source
+        .map(|(source_size, mut hash, source, buffer)| -> Result<_> {
+            let mut remaining = source_size.saturating_sub(size);
+            while remaining > 0 {
+                let length = remaining.min(buffer.len() as u64) as usize;
+                let bytes = &mut buffer[..length];
+                source.read_exact(bytes)?;
+                hash.update(&*bytes);
+                remaining -= length as u64;
+            }
+            ensure!(
+                source.read(&mut buffer[..1])? == 0,
+                "source image grew during packing"
+            );
+            Ok(PartitionInfo {
+                size: Some(source_size),
+                hash: Some(hash.finalize().to_vec()),
+            })
+        })
+        .transpose()?;
     Ok(PartitionUpdate {
         partition_name: name,
+        old_partition_info,
         new_partition_info: Some(PartitionInfo {
             size: Some(size),
             hash: Some(digest.finalize().to_vec()),
@@ -143,4 +236,20 @@ fn describe(
         operations,
         ..Default::default()
     })
+}
+
+fn raw_size(image: &mut File) -> Result<u64> {
+    let size = image.metadata()?.len();
+    ensure!(
+        size > 0 && size.is_multiple_of(BLOCK as u64),
+        "raw image size must be a non-zero multiple of {BLOCK}"
+    );
+    let mut magic = [0; 4];
+    image.read_exact(&mut magic)?;
+    ensure!(
+        magic != SPARSE_MAGIC,
+        "convert this sparse image to raw before packing"
+    );
+    image.rewind()?;
+    Ok(size)
 }
