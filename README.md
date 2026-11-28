@@ -27,6 +27,16 @@ CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
   cargo build --release --locked --target aarch64-unknown-linux-gnu
 ```
 
+### macOS x86_64 和 arm64
+
+安装 Xcode Command Line Tools，并将 Homebrew 的 Bison 和 Flex 加入 `PATH`。Intel Mac 使用 `x86_64-apple-darwin`，Apple Silicon 使用 `aarch64-apple-darwin`。
+
+```sh
+brew install bison flex
+export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+cargo build --release --locked
+```
+
 ### Android arm64
 
 Android 使用独立的 `aarch64-linux-android` 目标，构建最低 API 为 24（Android 7.0）。安装 Android NDK 后，将 `ANDROID_NDK_HOME` 指向 NDK 根目录。脚本支持 Linux x86_64 和 macOS 构建主机。
@@ -42,8 +52,6 @@ adb shell 'chmod 755 /data/local/tmp/ait && /data/local/tmp/ait tools'
 
 ADB shell 默认使用 `/data/local/tmp`，Termux 使用其 `TMPDIR`。`dtb compile`、`decompile` 和 `apply` 需要 `TMPDIR` 指向可执行的目录，内嵌工具会在该目录下临时运行。
 
-GitHub Actions 会构建 Linux x86_64、Linux aarch64 和 Android arm64，运行两种 Linux 架构的测试，并为每个目标上传包含单个 `ait` 的压缩包。Linux CI 产物链接 Ubuntu 24.04 的 glibc。
-
 ### Windows x86_64
 
 Windows 可使用 Rust 的 `x86_64-pc-windows-gnu` 目标构建默认功能。`dtb` 需要 MinGW C 编译器和 `windres`。
@@ -51,6 +59,8 @@ Windows 可使用 Rust 的 `x86_64-pc-windows-gnu` 目标构建默认功能。`d
 ```sh
 cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
+
+GitHub Actions 会构建 Linux x86_64/aarch64、macOS x86_64/arm64、Android arm64 和 Windows x86_64，并在 Linux 和 macOS 原生 runner 上运行测试。Android job 直接下载并校验官方 NDK。每个目标上传包含单个 `ait` 或 `ait.exe` 的压缩包。Linux 产物链接 Ubuntu 24.04 的 glibc。
 
 | Cargo feature | 子命令 | 支持范围 |
 | --- | --- | --- |

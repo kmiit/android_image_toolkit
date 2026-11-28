@@ -9,6 +9,9 @@ jobs:
   build:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -17,34 +20,66 @@ jobs:
             runner: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: aarch64-apple-darwin
+            runner: macos-15
           - target: aarch64-linux-android
             runner: ubuntu-24.04
+          - target: x86_64-pc-windows-gnu
+            runner: ubuntu-24.04
+            executable: ait.exe
     env:
       TARGET: ${{ matrix.target }}
-      NDK_VERSION: 28.2.13676358
+      EXECUTABLE: ${{ matrix.executable || 'ait' }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install build tools
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
         run: |
+          packages=(bison flex)
+          if [[ "$TARGET" == x86_64-pc-windows-gnu ]]; then
+            packages+=(gcc-mingw-w64-x86-64)
+          fi
           sudo apt-get update
-          sudo apt-get install -y bison flex
+          sudo apt-get install -y "${packages[@]}"
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: |
+          brew install bison flex
+          brew --prefix bison | sed 's|$|/bin|' >> "$GITHUB_PATH"
+          brew --prefix flex | sed 's|$|/bin|' >> "$GITHUB_PATH"
+      - name: Install Rust toolchain
+        run: |
           rustup update stable --no-self-update
           rustup target add --toolchain stable "$TARGET"
-      - name: Build and test Linux
-        if: matrix.target != 'aarch64-linux-android'
+      - name: Build and test native targets
+        if: matrix.target != 'aarch64-linux-android' && matrix.target != 'x86_64-pc-windows-gnu'
         run: |
           cargo +stable build --release --locked --target "$TARGET"
           cargo +stable test --release --locked --target "$TARGET"
       - name: Build Android
         if: matrix.target == 'aarch64-linux-android'
+        env:
+          NDK_RELEASE: r28c
+          NDK_SHA256: dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f
         run: |
-          sdkmanager --install "ndk;$NDK_VERSION"
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
-          RUSTUP_TOOLCHAIN=stable bash scripts/build-android.sh
+          ndk="android-ndk-$NDK_RELEASE"
+          archive="$RUNNER_TEMP/$ndk-linux.zip"
+          curl --fail --show-error --silent --location --retry 3 \
+            --output "$archive" "https://dl.google.com/android/repository/$ndk-linux.zip"
+          printf '%s  %s\n' "$NDK_SHA256" "$archive" | sha256sum --check
+          unzip -q "$archive" "$ndk/toolchains/llvm/prebuilt/linux-x86_64/*" -d "$RUNNER_TEMP"
+          ANDROID_NDK_HOME="$RUNNER_TEMP/$ndk" RUSTUP_TOOLCHAIN=stable bash scripts/build-android.sh
+      - name: Build Windows
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+        run: cargo +stable build --release --locked --target "$TARGET"
       - name: Package binary
-        run: tar -C "target/$TARGET/release" -czf "$RUNNER_TEMP/ait-$TARGET.tar.gz" ait
+        run: tar -C "target/$TARGET/release" -czf "$RUNNER_TEMP/ait-$TARGET.tar.gz" "$EXECUTABLE"
       - uses: actions/upload-artifact@v4
         with:
           name: ait-${{ matrix.target }}
