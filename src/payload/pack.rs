@@ -1,8 +1,8 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     ffi::{OsStr, OsString},
     fs::File,
-    io::{Read, Seek, Write},
+    io::{BufRead, BufReader, Read, Seek, Write},
     path::Path,
 };
 
@@ -10,7 +10,8 @@ use anyhow::{Context, Result, ensure};
 use prost::Message;
 use sha2::{Digest, Sha256};
 use unpayload::metadata::{
-    DeltaArchiveManifest, Extent, InstallOperation, OperationType, PartitionInfo, PartitionUpdate,
+    DeltaArchiveManifest, DynamicPartitionGroup, DynamicPartitionMetadata, Extent,
+    InstallOperation, OperationType, PartitionInfo, PartitionUpdate,
 };
 
 use crate::files;
@@ -27,6 +28,7 @@ pub fn run(
     partitions: &[OsString],
     source_dir: Option<&Path>,
     ota_metadata: Option<&Path>,
+    dynamic_partitions: Option<&Path>,
 ) -> Result<()> {
     let mut names = HashSet::new();
     let mut images = Vec::new();
@@ -58,6 +60,12 @@ pub fn run(
             .with_context(|| format!("index {}", Path::new(&path).display()))?;
         images.push(image);
         manifest.partitions.push(update);
+    }
+    if let Some(path) = dynamic_partitions {
+        manifest.dynamic_partition_metadata = Some(
+            read_dynamic_layout(path, &manifest.partitions)
+                .with_context(|| format!("read dynamic partition layout {}", path.display()))?,
+        );
     }
 
     let mut header = Vec::with_capacity(24 + manifest.encoded_len());
@@ -104,6 +112,108 @@ pub fn run(
             output.write_all(&header)?;
             write_data(output)
         }
+    })
+}
+
+fn read_dynamic_layout(
+    path: &Path,
+    images: &[PartitionUpdate],
+) -> Result<DynamicPartitionMetadata> {
+    let mut fields = BTreeMap::new();
+    for line in BufReader::new(files::open(path)?).lines() {
+        let line = line?;
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line.split_once('=').context("expected KEY=VALUE")?;
+        ensure!(
+            fields
+                .insert(key.trim().to_owned(), value.trim().to_owned())
+                .is_none(),
+            "duplicate dynamic layout key {key:?}"
+        );
+    }
+    let enabled = |name| match fields.get(name).map(String::as_str) {
+        None | Some("false" | "0") => Ok(false),
+        Some("true" | "1") => Ok(true),
+        Some(value) => anyhow::bail!("invalid boolean {name}={value}"),
+    };
+    let snapshot_enabled = enabled("virtual_ab")?;
+    ensure!(
+        !enabled("virtual_ab_compression")?,
+        "this packer supports dynamic partition layouts and uncompressed Virtual A/B snapshots"
+    );
+
+    let group_names = fields
+        .get("super_partition_groups")
+        .context("missing super_partition_groups")?;
+    let sizes: BTreeMap<_, _> = images
+        .iter()
+        .map(|p| {
+            (
+                p.partition_name.as_str(),
+                p.new_partition_info.as_ref().unwrap().size.unwrap(),
+            )
+        })
+        .collect();
+    let mut groups = Vec::new();
+    let mut seen_groups = HashSet::new();
+    let mut seen_partitions = HashSet::new();
+    for group in group_names.split_ascii_whitespace() {
+        ensure!(
+            seen_groups.insert(group),
+            "duplicate dynamic partition group {group:?}"
+        );
+        let size: u64 = fields
+            .get(&format!("super_{group}_group_size"))
+            .or_else(|| fields.get(&format!("{group}_size")))
+            .with_context(|| format!("missing size for dynamic partition group {group:?}"))?
+            .parse()
+            .with_context(|| format!("invalid size for group {group:?}"))?;
+        let partitions = fields
+            .get(&format!("super_{group}_partition_list"))
+            .or_else(|| fields.get(&format!("{group}_partition_list")))
+            .map(String::as_str)
+            .unwrap_or("");
+        let mut sum = 0u64;
+        let mut partition_names = Vec::new();
+        for name in partitions.split_ascii_whitespace() {
+            ensure!(
+                seen_partitions.insert(name),
+                "partition {name:?} appears more than once"
+            );
+            let length = sizes
+                .get(name)
+                .with_context(|| format!("missing target image for dynamic partition {name:?}"))?;
+            sum = sum
+                .checked_add(*length)
+                .context("dynamic partition group size overflow")?;
+            partition_names.push(name.to_owned());
+        }
+        ensure!(
+            sum <= size,
+            "partition images exceed the size of group {group:?}"
+        );
+        groups.push(DynamicPartitionGroup {
+            name: group.to_owned(),
+            size: Some(size),
+            partition_names,
+        });
+    }
+    ensure!(!groups.is_empty(), "dynamic partition layout has no groups");
+    if let Some(partitions) = fields.get("dynamic_partition_list") {
+        let listed: HashSet<_> = partitions.split_ascii_whitespace().collect();
+        ensure!(
+            listed == seen_partitions,
+            "dynamic_partition_list differs from the group partition lists"
+        );
+    }
+    Ok(DynamicPartitionMetadata {
+        groups,
+        snapshot_enabled: Some(snapshot_enabled),
+        vabc_enabled: Some(false),
+        ..Default::default()
     })
 }
 

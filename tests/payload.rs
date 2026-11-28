@@ -54,7 +54,9 @@ fn pack_extracts_only_selected_partitions_and_rejects_data_corruption() {
 
 #[test]
 fn incremental_ota_zip_uses_source_blocks_and_describes_streaming_ranges() {
+    use prost::Message;
     use std::io::{Read, Seek, SeekFrom};
+    use unpayload::metadata::{DeltaArchiveManifest, OperationType};
 
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -79,6 +81,10 @@ fn incremental_ota_zip_uses_source_blocks_and_describes_streaming_ranges() {
         root.join("ota.txt"),
         "ota-type=AB\npre-device=test\npre-build=test/source\npre-build-incremental=1\npost-build=test/target\npost-build-incremental=2\npost-timestamp=1795840000\n",
     ).unwrap();
+    fs::write(
+        root.join("dynamic_partitions_info.txt"),
+        "dynamic_partition_list=system\nsuper_partition_groups=main\nsuper_main_group_size=65536\nsuper_main_partition_list=system\nvirtual_ab=true\n",
+    ).unwrap();
     run(&[
         "pack",
         "delta.zip",
@@ -88,6 +94,8 @@ fn incremental_ota_zip_uses_source_blocks_and_describes_streaming_ranges() {
         "old",
         "--ota-metadata",
         "ota.txt",
+        "--dynamic-partitions",
+        "dynamic_partitions_info.txt",
     ]);
     run(&["extract", "delta.zip", "out", "--source-dir", "old"]);
     assert_eq!(fs::read(root.join("out/system.img")).unwrap(), new);
@@ -115,6 +123,16 @@ fn incremental_ota_zip_uses_source_blocks_and_describes_streaming_ranges() {
             assert_eq!(
                 zip.by_name("payload.bin").unwrap().size(),
                 size as u64 + 8192
+            );
+            let manifest = DeltaArchiveManifest::decode(&bytes[24..]).unwrap();
+            let dynamic = manifest.dynamic_partition_metadata.unwrap();
+            assert_eq!(dynamic.snapshot_enabled, Some(true));
+            assert_eq!(dynamic.groups[0].name, "main");
+            assert_eq!(dynamic.groups[0].size, Some(65536));
+            assert_eq!(dynamic.groups[0].partition_names, ["system"]);
+            assert_eq!(
+                manifest.partitions[0].operations[0].r#type(),
+                OperationType::SourceCopy
             );
         } else {
             let name = if fields[0].starts_with("metadata") {

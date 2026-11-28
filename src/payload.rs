@@ -49,6 +49,9 @@ enum Command {
         /// Write an unsigned OTA ZIP using these Android build metadata properties
         #[arg(long)]
         ota_metadata: Option<PathBuf>,
+        /// Include the target build's AOSP dynamic_partitions_info.txt
+        #[arg(long)]
+        dynamic_partitions: Option<PathBuf>,
     },
 }
 
@@ -60,11 +63,13 @@ pub fn run(args: Args) -> Result<()> {
             partition,
             source_dir,
             ota_metadata,
+            dynamic_partitions,
         } => pack::run(
             &output,
             &partition,
             source_dir.as_deref(),
             ota_metadata.as_deref(),
+            dynamic_partitions.as_deref(),
         ),
         Command::List { input } => {
             let payload = open(&input)?;

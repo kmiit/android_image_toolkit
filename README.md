@@ -141,6 +141,8 @@ ait payload pack delta.zip --source-dir old-images --partition boot=new-images/b
 
 `--ota-metadata ota.txt` 生成 A/B OTA ZIP，包含 `payload.bin`、payload 校验属性和 ZIP 流式读取所需的偏移。文本使用 Android OTA 的 `KEY=VALUE` 格式，至少填写 `ota-type=AB`、`pre-device`、`post-build`、`post-build-incremental` 和 `post-timestamp`。增量 ZIP 还要填写 `pre-build` 和 `pre-build-incremental`。输出为未签名制品，正式发布须使用对应设备的 payload 签名和 OTA 签名流程，并在签名时重新生成受影响的校验和偏移。
 
+动态分区 ROM 可用 `--dynamic-partitions META/dynamic_partitions_info.txt` 读取目标构建的分区组和大小。打包时为组内每个分区传入目标镜像。支持普通动态分区和未压缩的 Virtual A/B 快照。
+
 ## 动态分区与旧版 OTA
 
 ```sh
