@@ -4,6 +4,8 @@ Android Image Toolkit
 
 ## 构建
 
+默认构建需要 Rust 1.100 或更新版本、C 工具链、Bison 和 Flex。启用 `dtb` 时，DTC 和 `fdtoverlay` 会用目标平台的 C 编译器构建并内嵌，随 `ait` 一起分发。
+
 ```sh
 git submodule update --init --recursive
 cargo build --release --locked
@@ -15,7 +17,36 @@ cargo build --release --locked --no-default-features --features boot,sparse
 
 默认构建包含下表的全部工具。每个 feature 都可以单独选择。启用 `ramdisk` 会同时启用 `compression`。
 
-Windows 可使用 Rust 的 `x86_64-pc-windows-gnu` 目标构建默认功能。`dtb` 需要 MinGW C 编译器、`windres`、Bison 和 Flex。Windows 下仍将 DTC 和 `fdtoverlay` 内嵌进 `ait.exe`。
+### Linux x86_64 和 aarch64
+
+两种架构都可在目标机器上直接运行上面的构建命令。从 x86_64 交叉编译 Linux aarch64 时，需要安装 `aarch64-linux-gnu-gcc` 工具链和目标 glibc 开发文件。
+
+```sh
+rustup target add aarch64-unknown-linux-gnu
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+  cargo build --release --locked --target aarch64-unknown-linux-gnu
+```
+
+### Android arm64
+
+Android 使用独立的 `aarch64-linux-android` 目标，构建最低 API 为 24（Android 7.0）。安装 Android NDK 后，将 `ANDROID_NDK_HOME` 指向 NDK 根目录。脚本支持 Linux x86_64 和 macOS 构建主机。
+
+```sh
+rustup target add aarch64-linux-android
+ANDROID_NDK_HOME=/path/to/android-ndk-r28c bash scripts/build-android.sh
+# 也可追加 --no-default-features --features boot,ramdisk
+
+adb push target/aarch64-linux-android/release/ait /data/local/tmp/ait
+adb shell 'chmod 755 /data/local/tmp/ait && /data/local/tmp/ait tools'
+```
+
+ADB shell 默认使用 `/data/local/tmp`，Termux 使用其 `TMPDIR`。`dtb compile`、`decompile` 和 `apply` 需要 `TMPDIR` 指向可执行的目录，内嵌工具会在该目录下临时运行。
+
+GitHub Actions 会构建 Linux x86_64、Linux aarch64 和 Android arm64，运行两种 Linux 架构的测试，并为每个目标上传包含单个 `ait` 的压缩包。Linux CI 产物链接 Ubuntu 24.04 的 glibc。
+
+### Windows x86_64
+
+Windows 可使用 Rust 的 `x86_64-pc-windows-gnu` 目标构建默认功能。`dtb` 需要 MinGW C 编译器和 `windres`。
 
 ```sh
 cargo build --release --locked --target x86_64-pc-windows-gnu
