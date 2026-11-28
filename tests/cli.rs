@@ -129,6 +129,7 @@ fn ramdisk_coalesces_repeated_directories_and_rejects_type_conflicts() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let mut archive = Vec::new();
+    cpio_record(&mut archive, ".", 0o40750, b"");
     cpio_record(&mut archive, "dev", 0o40700, b"");
     cpio_record(&mut archive, "dev/file", 0o100600, b"contents");
     cpio_record(&mut archive, "./dev", 0o40755, b"");
@@ -145,9 +146,15 @@ fn ramdisk_coalesces_repeated_directories_and_rejects_type_conflicts() {
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("verify/metadata.json")).unwrap()).unwrap();
     let entries = manifest["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0]["path"], "dev");
-    assert_eq!(entries[0]["mode"], 0o40755);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["path"], ".");
+    assert_eq!(entries[0]["mode"], 0o40000);
+    assert_eq!(entries[1]["path"], "dev");
+    assert_eq!(entries[1]["mode"], 0o40000);
+    assert_eq!(
+        fs::read_to_string(dir.join("verify/fs_config")).unwrap(),
+        " 0 0 0750\ndev 0 0 0755\ndev/file 0 0 0600\n"
+    );
     assert_eq!(
         fs::read(dir.join("verify/root/dev/file")).unwrap(),
         b"contents"
@@ -196,9 +203,32 @@ fn ramdisk_applies_canned_ownership_and_manual_permissions() {
         .iter()
         .find(|entry| entry["path"] == "bin/task")
         .unwrap();
-    assert_eq!(file["mode"], 0o100750);
-    assert_eq!(file["uid"], 123);
-    assert_eq!(file["gid"], 789);
+    assert_eq!(file["mode"], 0o100000);
+    assert!(file.get("uid").is_none());
+    let config = fs::read_to_string(dir.join("out/fs_config")).unwrap();
+    assert!(config.contains("bin/task 123 789 0750\n"));
+
+    let edited = config.replace("bin/task 123 789 0750", "bin/task 456 789 0710");
+    fs::write(dir.join("out/fs_config"), &edited).unwrap();
+    succeeds(
+        dir,
+        &["ramdisk", "pack", "out", "edited.cpio", "--format", "raw"],
+    );
+    succeeds(dir, &["ramdisk", "unpack", "edited.cpio", "edited"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("edited/fs_config")).unwrap(),
+        edited
+    );
+
+    fs::create_dir_all(dir.join("legacy/root")).unwrap();
+    fs::write(dir.join("legacy/root/file"), b"legacy").unwrap();
+    fs::write(dir.join("legacy/metadata.json"), r#"{"format":"raw","entries":[{"path":"file","mode":33152,"uid":321,"gid":654,"mtime":17,"rdev_major":0,"rdev_minor":0}]}"#).unwrap();
+    succeeds(dir, &["ramdisk", "pack", "legacy", "legacy.cpio"]);
+    succeeds(dir, &["ramdisk", "unpack", "legacy.cpio", "converted"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("converted/fs_config")).unwrap(),
+        "file 321 654 0600\n"
+    );
 }
 
 #[cfg(feature = "boot")]

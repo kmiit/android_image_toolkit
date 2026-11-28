@@ -52,7 +52,7 @@ mv split/ramdisk.new split/ramdisk
 ait boot repack split init_boot-new.img
 ```
 
-`ramdisk unpack` 将文件放在 `root/`，将 UID、GID、mode、mtime 和设备号保存在 `metadata.json`。修改归档权限或所有者时编辑该文件。设备节点等特殊条目只记录在元数据中，从中删除对应条目即可移除。归档路径须为 UTF-8。重复的目录记录合并为一个目录，以最后一条记录为准。其他条目须使用唯一路径。
+`ramdisk unpack` 将文件放在 `root/`，将 UID、GID 和权限写入 `fs_config`。修改权限或所有者时直接编辑 `fs_config`。`metadata.json` 保存压缩格式、文件类型、时间戳和设备号等归档信息。要移除设备节点等特殊条目，从 `metadata.json` 删除对应条目。归档路径须为 UTF-8。重复的目录记录合并为一个目录，以最后一条记录为准。其他条目须使用唯一路径。
 
 `ramdisk`、`ext4` 和 `erofs` 在 Windows 上默认使用可移植工作区，Unix 上可用 `unpack --portable` 生成同样的布局。软链接作为包含目标路径的普通文件，打包时按元数据还原。硬链接的文件内容分开存储，`metadata.json` 中的 `hardlinks` 记录同一 inode 的路径组。需要解除硬链接时，在元数据里删掉要独立的路径关联。解包到 Windows 的路径需要可由宿主文件系统表示。
 
@@ -160,16 +160,18 @@ ait sdat unpack system.transfer.list system.new.dat.br system.img
 ## ext4 和 EROFS 文件系统镜像
 
 ```sh
-ait erofs unpack system.img system-work
+ait erofs unpack system.img system-work --mount-point /system
 # 编辑 system-work/root 下的文件，再重新打包
 ait erofs pack system-work system-new.img --lz4hc
-ait ext4 unpack vendor.img vendor-work
+ait ext4 unpack vendor.img vendor-work --mount-point /vendor
 ait ext4 pack vendor-work vendor-new.img
 ```
 
-`metadata.json` 保存每个路径的所有者、权限、时间戳、设备号及扩展属性。空路径代表根目录。`security.selinux` 按原始字节保存，包括已有的末尾 NUL，无需宿主系统启用 SELinux。打包会回读镜像并核对每个路径的 SELinux 标签，校验通过后才写出结果。
+`fs_config` 保存每个路径的 UID、GID、权限和可转换的 Linux capabilities。`file_contexts` 保存 SELinux 标签，并用节点类型和转义后的路径匹配。重新打包时会自动读取这两个文件，编辑规则即可修改已有条目的权限和标签。`unpack --mount-point` 指定输出规则里的路径前缀，默认为 `/`，打包时沿用工作区记录的前缀。
 
-已有条目默认从 `metadata.json` 取值。新增条目默认使用 UID/GID `0:0`，目录和可执行文件为 `0755`，普通文件为 `0644`，软链接为 `0777`。ext4 和 EROFS 会为新路径继承最近的父目录标签，也可以用 Android 文本规则按路径和文件类型匹配。
+`metadata.json` 保存卷信息、文件类型、时间戳、设备号、硬链接和剩余的扩展属性，也保留原始 SELinux 标签的末尾 NUL 状态。路径含空白、`#` 或以 `*` 结尾时，因 `fs_config` 无法无歧义地表示该路径，权限和所有者继续保存在 `metadata.json`。打包会回读镜像核对 SELinux 标签的原始字节。旧版仅含 `metadata.json` 的工作区可直接打包。
+
+新增条目优先应用工作区里的文本规则。没有匹配项时可用 `--fs-config` 和 `--file-contexts` 指定外部默认规则。无规则时 UID/GID 默认为 `0:0`，目录和可执行文件为 `0755`，普通文件为 `0644`，软链接为 `0777`。ext4 和 EROFS 的新增路径默认继承最近的父目录标签。
 
 ```sh
 ait erofs pack vendor-work vendor-new.img --lz4hc --mount-point /vendor \
@@ -177,9 +179,9 @@ ait erofs pack vendor-work vendor-new.img --lz4hc --mount-point /vendor \
   --metadata-overrides overrides.json
 ```
 
-`--fs-config` 接受 Android 的 `路径 UID GID 八进制权限 [capabilities=0x掩码]`，也可在路径末尾用 `*` 匹配前缀。`--file-contexts` 可以重复传入，读取文本版规则，精确路径优先，其他规则按提供顺序从后向前匹配。规则中的 `<<none>>` 表示清除标签。`--mount-point` 默认是 `/`。
+`fs_config` 使用 Android 的 `路径 UID GID 八进制权限 [capabilities=0x掩码]` 格式，根目录的路径列留空。AIT 也允许在路径末尾用 `*` 匹配前缀。`--file-contexts` 可以重复传入，精确路径优先，其他规则按提供顺序从后向前匹配。`<<none>>` 表示清除标签。打包时的 `--mount-point` 指定外部规则的匹配前缀。
 
-可直接编辑 `metadata.json`，也可用 `--metadata-overrides` 覆盖指定的新旧条目。例如把以下内容保存为 `overrides.json`。键是工作区内的相对路径，空字符串表示根目录，`selabel` 设为空字符串会清除标签。
+`--metadata-overrides` 可最后覆盖指定的新旧条目。例如把以下内容保存为 `overrides.json`。键是工作区内的相对路径，空字符串表示根目录，`selabel` 设为空字符串会清除标签。
 
 ```json
 {

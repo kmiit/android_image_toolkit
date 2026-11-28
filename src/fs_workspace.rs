@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     files,
-    metadata_policy::{self, Permissions, Policy},
+    metadata_policy::{self, Permissions, Policy, StoredEntry},
     workspace_host::{self, Layout},
 };
 
@@ -69,13 +69,15 @@ impl Attr {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Entry {
     pub mode: u16,
+    #[serde(default, skip_serializing_if = "metadata_policy::is_zero")]
     pub uid: u32,
+    #[serde(default, skip_serializing_if = "metadata_policy::is_zero")]
     pub gid: u32,
     pub mtime: i64,
     pub mtime_nsec: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<(u32, u32)>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub xattrs: BTreeMap<String, Attr>,
 }
 
@@ -113,7 +115,9 @@ pub struct Volume {
 #[derive(Deserialize, Serialize)]
 struct Manifest {
     volume: Volume,
-    entries: BTreeMap<String, Entry>,
+    entries: BTreeMap<String, StoredEntry<Entry>>,
+    #[serde(default)]
+    mount_point: Option<String>,
     #[serde(flatten)]
     layout: Layout,
 }
@@ -131,7 +135,13 @@ pub trait Image {
     fn symlink(&self, inode: u64) -> Result<Vec<u8>>;
 }
 
-pub fn unpack(image: &impl Image, volume: Volume, workspace: &Path, portable: bool) -> Result<()> {
+pub fn unpack(
+    image: &impl Image,
+    volume: Volume,
+    workspace: &Path,
+    portable: bool,
+    mount_point: String,
+) -> Result<()> {
     files::directory(workspace, |workspace| {
         let root = workspace.join("root");
         fs::create_dir(&root)?;
@@ -144,6 +154,7 @@ pub fn unpack(image: &impl Image, volume: Volume, workspace: &Path, portable: bo
             layout: Layout::for_unpack(portable),
         };
         state.visit(image, image.root(), "", &mut entries)?;
+        let entries = export_metadata(workspace, &mount_point, entries)?;
         let output = File::create_new(workspace.join("metadata.json"))?;
         let mut output = BufWriter::new(output);
         serde_json::to_writer_pretty(
@@ -151,6 +162,7 @@ pub fn unpack(image: &impl Image, volume: Volume, workspace: &Path, portable: bo
             &Manifest {
                 volume,
                 entries,
+                mount_point: Some(mount_point),
                 layout: state.layout,
             },
         )?;
@@ -158,6 +170,79 @@ pub fn unpack(image: &impl Image, volume: Volume, workspace: &Path, portable: bo
         output.flush()?;
         Ok(())
     })
+}
+
+fn export_metadata(
+    workspace: &Path,
+    mount: &str,
+    entries: BTreeMap<String, Entry>,
+) -> Result<BTreeMap<String, StoredEntry<Entry>>> {
+    let mut config = BufWriter::new(File::create_new(
+        workspace.join(metadata_policy::FS_CONFIG),
+    )?);
+    let mut contexts = BufWriter::new(File::create_new(
+        workspace.join(metadata_policy::FILE_CONTEXTS),
+    )?);
+    let mut stored = BTreeMap::new();
+    for (path, mut entry) in entries {
+        let capabilities = entry.xattrs.get(CAPABILITY).and_then(capability_mask);
+        let exported = metadata_policy::write_permissions(
+            &mut config,
+            mount,
+            &path,
+            Permissions {
+                mode: entry.mode,
+                uid: entry.uid,
+                gid: entry.gid,
+            },
+            capabilities,
+        )?;
+        if exported {
+            entry.mode = entry.kind();
+            entry.uid = 0;
+            entry.gid = 0;
+            if capabilities.is_some() {
+                entry.xattrs.remove(CAPABILITY);
+            }
+        }
+        let mut selinux_without_nul = false;
+        if let Some(bytes) = entry.label() {
+            let text = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+            if let Ok(label) = std::str::from_utf8(text)
+                && !label.is_empty()
+                && label != "<<none>>"
+                && !label
+                    .bytes()
+                    .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
+            {
+                metadata_policy::write_context(&mut contexts, mount, &path, entry.kind(), label)?;
+                selinux_without_nul = text.len() == bytes.len();
+                entry.xattrs.remove(SELINUX);
+            }
+        }
+        let mut record = StoredEntry::new(entry, exported);
+        record.selinux_without_nul = selinux_without_nul;
+        stored.insert(path, record);
+    }
+    config.flush()?;
+    contexts.flush()?;
+    Ok(stored)
+}
+
+fn capability_mask(attr: &Attr) -> Option<u64> {
+    let [flags, low, low_inheritable, high, high_inheritable] = attr.bytes().as_chunks::<4>().0
+    else {
+        return None;
+    };
+    if attr.bytes().len() != 20
+        || u32::from_le_bytes(*flags) != 0x0200_0001
+        || *low_inheritable != [0; 4]
+        || *high_inheritable != [0; 4]
+    {
+        return None;
+    }
+    let mask = u64::from(u32::from_le_bytes(*low)) | (u64::from(u32::from_le_bytes(*high)) << 32);
+    (mask != 0).then_some(mask)
 }
 
 struct Extractor<'a> {
@@ -262,13 +347,16 @@ pub struct Tree {
 }
 
 impl Tree {
-    pub fn read(workspace: &Path, policy: &Policy) -> Result<Self> {
+    pub fn read(workspace: &Path, mut policy: Policy) -> Result<Self> {
         let input = BufReader::new(files::open(&workspace.join("metadata.json"))?);
         let Manifest {
             volume,
             mut entries,
+            mount_point,
             layout,
         } = serde_json::from_reader(input).context("parse filesystem metadata")?;
+        policy.read_workspace(workspace, mount_point.as_deref())?;
+        policy.read_workspace_contexts(workspace, mount_point.is_some())?;
         let root = workspace.join("root");
         ensure!(
             fs::symlink_metadata(&root)?.is_dir(),
@@ -286,7 +374,7 @@ impl Tree {
                 layout.portable
                     && manifest_entry
                         .as_ref()
-                        .is_some_and(|entry| entry.kind() == LINK),
+                        .is_some_and(|record| record.entry.kind() == LINK),
             );
             let kind = mode & MASK;
             ensure!(
@@ -297,7 +385,7 @@ impl Tree {
             let mut entry = match manifest_entry {
                 Some(entry) => {
                     ensure!(
-                        entry.kind() == kind,
+                        entry.entry.kind() == kind,
                         "file type changed for {path:?}; update its metadata"
                     );
                     entry
@@ -320,18 +408,22 @@ impl Tree {
                         }
                         ancestor = split_path(ancestor).0;
                     }
-                    Entry {
-                        mode: permissions.mode,
-                        uid: permissions.uid,
-                        gid: permissions.gid,
-                        mtime,
-                        mtime_nsec,
-                        device: None,
-                        xattrs,
-                    }
+                    StoredEntry::new(
+                        Entry {
+                            mode: permissions.mode,
+                            uid: permissions.uid,
+                            gid: permissions.gid,
+                            mtime,
+                            mtime_nsec,
+                            device: None,
+                            xattrs,
+                        },
+                        false,
+                    )
                 }
             };
-            apply_policy(policy, &path, &mut entry, new)?;
+            apply_policy(&policy, &path, &mut entry, new)?;
+            let entry = entry.entry;
             let mut hardlink = None;
             if matches!(kind, REG | LINK)
                 && let Some(key) = layout.link_key(&path, &metadata)
@@ -369,8 +461,8 @@ impl Tree {
             );
         }
 
-        for (path, mut entry) in entries {
-            if !matches!(entry.kind(), BLOCK | CHAR | FIFO | SOCKET) {
+        for (path, mut record) in entries {
+            if !matches!(record.entry.kind(), BLOCK | CHAR | FIFO | SOCKET) {
                 continue;
             }
             ensure!(
@@ -388,11 +480,11 @@ impl Tree {
                     node.entry.kind() == DIR,
                     "special file parent is not a directory for {path:?}"
                 );
-                apply_policy(policy, &path, &mut entry, false)?;
+                apply_policy(&policy, &path, &mut record, false)?;
                 nodes.insert(
                     path,
                     Node {
-                        entry,
+                        entry: record.entry,
                         size: 0,
                         hardlink: None,
                     },
@@ -455,7 +547,13 @@ impl Tree {
     }
 }
 
-fn apply_policy(policy: &Policy, path: &str, entry: &mut Entry, new: bool) -> Result<()> {
+fn apply_policy(
+    policy: &Policy,
+    path: &str,
+    record: &mut StoredEntry<Entry>,
+    new: bool,
+) -> Result<()> {
+    let entry = &mut record.entry;
     let resolved = policy
         .resolve(
             path,
@@ -465,6 +563,7 @@ fn apply_policy(policy: &Policy, path: &str, entry: &mut Entry, new: bool) -> Re
                 gid: entry.gid,
             },
             new,
+            record.from_fs_config,
         )
         .with_context(|| format!("metadata for {path:?}"))?;
     entry.mode = resolved.permissions.mode;
@@ -474,9 +573,11 @@ fn apply_policy(policy: &Policy, path: &str, entry: &mut Entry, new: bool) -> Re
         if label.is_empty() || label == "<<none>>" {
             entry.xattrs.remove(SELINUX);
         } else {
-            entry
-                .xattrs
-                .insert(SELINUX.to_owned(), Attr::Text(format!("{label}\0")));
+            let mut label = label.to_owned();
+            if !record.selinux_without_nul {
+                label.push('\0');
+            }
+            entry.xattrs.insert(SELINUX.to_owned(), Attr::Text(label));
         }
     }
     if let Some(capabilities) = resolved.capabilities {

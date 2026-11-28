@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     compression::{self, Format},
     files,
-    metadata_policy::{self, Permissions, Policy},
+    metadata_policy::{self, ExportOptions, Permissions, Policy, StoredEntry},
     workspace_host::{self, Layout},
 };
 
@@ -38,6 +38,8 @@ enum Command {
         /// Use files for symlink targets and record hardlink groups in metadata
         #[arg(long)]
         portable: bool,
+        #[command(flatten)]
+        metadata: ExportOptions,
     },
     /// Build an archive from an unpacked workspace or a directory tree
     Pack {
@@ -66,19 +68,23 @@ pub fn run(args: Args) -> Result<()> {
             archive,
             directory,
             portable,
+            metadata,
         } => {
+            let mount_point = metadata.mount_point()?;
             let (mut input, format) = decoded(&archive)?;
             files::directory(&directory, |directory| {
                 let root = directory.join("root");
                 fs::create_dir(&root)?;
                 let mut layout = Layout::for_unpack(portable);
                 let entries = scan(&mut input, Some(&root), &mut layout)?;
+                let entries = export_metadata(directory, &mount_point, entries)?;
                 let mut metadata = File::create_new(directory.join("metadata.json"))?;
                 serde_json::to_writer_pretty(
                     &mut metadata,
                     &Manifest {
                         format,
                         entries,
+                        mount_point: Some(mount_point),
                         layout,
                     },
                 )?;
@@ -92,20 +98,16 @@ pub fn run(args: Args) -> Result<()> {
             tree,
             format,
             metadata,
-        } => pack(
-            &directory,
-            &archive,
-            tree,
-            format,
-            &Policy::load(&metadata)?,
-        ),
+        } => pack(&directory, &archive, tree, format, Policy::load(&metadata)?),
     }
 }
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
     format: Format,
-    entries: Vec<Entry>,
+    entries: Vec<StoredEntry<Entry>>,
+    #[serde(default)]
+    mount_point: Option<String>,
     #[serde(flatten)]
     layout: Layout,
 }
@@ -114,7 +116,9 @@ struct Manifest {
 struct Entry {
     path: String,
     mode: u32,
+    #[serde(default, skip_serializing_if = "metadata_policy::is_zero")]
     uid: u32,
+    #[serde(default, skip_serializing_if = "metadata_policy::is_zero")]
     gid: u32,
     mtime: u32,
     rdev_major: u32,
@@ -125,6 +129,43 @@ impl Entry {
     fn kind(&self) -> u32 {
         self.mode & S_IFMT
     }
+
+    fn config_path(&self) -> &str {
+        if self.path == "." { "" } else { &self.path }
+    }
+}
+
+fn export_metadata(
+    directory: &Path,
+    mount: &str,
+    mut entries: Vec<Entry>,
+) -> Result<Vec<StoredEntry<Entry>>> {
+    entries.sort_by(|left, right| left.path.cmp(&right.path));
+    let mut config = BufWriter::new(File::create_new(
+        directory.join(metadata_policy::FS_CONFIG),
+    )?);
+    let mut stored = Vec::with_capacity(entries.len());
+    for mut entry in entries {
+        let exported = metadata_policy::write_permissions(
+            &mut config,
+            mount,
+            entry.config_path(),
+            Permissions {
+                mode: entry.mode as u16,
+                uid: entry.uid,
+                gid: entry.gid,
+            },
+            None,
+        )?;
+        if exported {
+            entry.mode &= !0o7777;
+            entry.uid = 0;
+            entry.gid = 0;
+        }
+        stored.push(StoredEntry::new(entry, exported));
+    }
+    config.flush()?;
+    Ok(stored)
 }
 
 fn decoded(path: &Path) -> Result<(BufReader<File>, Format)> {
@@ -452,7 +493,7 @@ fn pack(
     archive: &Path,
     tree: bool,
     format: Option<Format>,
-    policy: &Policy,
+    mut policy: Policy,
 ) -> Result<()> {
     let (root, manifest) = if tree {
         (
@@ -460,6 +501,7 @@ fn pack(
             Manifest {
                 format: Format::Gzip,
                 entries: Vec::new(),
+                mount_point: None,
                 layout: Layout::default(),
             },
         )
@@ -470,6 +512,9 @@ fn pack(
             serde_json::from_reader(metadata).context("read ramdisk metadata")?,
         )
     };
+    if !tree {
+        policy.read_workspace(directory, manifest.mount_point.as_deref())?;
+    }
     let root_meta = fs::symlink_metadata(&root)?;
     ensure!(root_meta.is_dir(), "ramdisk root is not a directory");
 
@@ -478,7 +523,8 @@ fn pack(
 
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
-    for mut entry in manifest.entries {
+    for record in manifest.entries {
+        let mut entry = record.entry;
         ensure!(
             normalized(&entry.path)? == entry.path && entry.path != TRAILER,
             "invalid workspace path {:?}",
@@ -506,11 +552,11 @@ fn pack(
                 entry.path
             );
             entry.mode = (entry.mode & !S_IFMT) | kind;
-            apply_policy(policy, &mut entry, false)?;
+            apply_policy(&policy, &mut entry, false, record.from_fs_config)?;
             entries.push((entry, Some(meta)));
         } else if is_special(entry.kind()) {
             parents_exist(&root, &entry.path)?;
-            apply_policy(policy, &mut entry, false)?;
+            apply_policy(&policy, &mut entry, false, record.from_fs_config)?;
             entries.push((entry, None));
         }
     }
@@ -536,16 +582,10 @@ fn pack(
             rdev_major: 0,
             rdev_minor: 0,
         };
-        apply_policy(policy, &mut entry, true)?;
+        apply_policy(&policy, &mut entry, true, false)?;
         entries.push((entry, Some(meta)));
     }
-    policy.check_overrides(entries.iter().map(|(entry, _)| {
-        if entry.path == "." {
-            ""
-        } else {
-            entry.path.as_str()
-        }
-    }))?;
+    policy.check_overrides(entries.iter().map(|(entry, _)| entry.config_path()))?;
 
     // Keep parent directories ahead of children even when the tree gained new paths.
     entries.sort_by(|(left, _), (right, _)| left.path.cmp(&right.path));
@@ -561,17 +601,17 @@ fn pack(
     })
 }
 
-fn apply_policy(policy: &Policy, entry: &mut Entry, new: bool) -> Result<()> {
-    let path = if entry.path == "." { "" } else { &entry.path };
+fn apply_policy(policy: &Policy, entry: &mut Entry, new: bool, from_fs_config: bool) -> Result<()> {
     let resolved = policy
         .resolve(
-            path,
+            entry.config_path(),
             Permissions {
                 mode: entry.mode as u16,
                 uid: entry.uid,
                 gid: entry.gid,
             },
             new,
+            from_fs_config,
         )
         .with_context(|| format!("metadata for {:?}", entry.path))?;
     ensure!(
@@ -579,7 +619,7 @@ fn apply_policy(policy: &Policy, entry: &mut Entry, new: bool) -> Result<()> {
         "CPIO newc cannot store SELinux labels or file capabilities for {:?}",
         entry.path
     );
-    entry.mode = u32::from(resolved.permissions.mode);
+    entry.mode = (entry.mode & !u32::from(u16::MAX)) | u32::from(resolved.permissions.mode);
     entry.uid = resolved.permissions.uid;
     entry.gid = resolved.permissions.gid;
     Ok(())

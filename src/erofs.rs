@@ -19,6 +19,7 @@ use crate::{
     fs_workspace::{
         self, BLOCK, CHAR, DIR, Entry, Image, LINK, PackMetadata, REG, Stat, Tree, Volume,
     },
+    metadata_policy::ExportOptions,
 };
 
 #[derive(clap::Args)]
@@ -36,6 +37,8 @@ enum Command {
         /// Use files for symlink targets and record hardlink groups in metadata
         #[arg(long)]
         portable: bool,
+        #[command(flatten)]
+        metadata: ExportOptions,
     },
     /// Build a raw EROFS image from an unpacked workspace
     Pack {
@@ -55,7 +58,8 @@ pub fn run(args: Args) -> Result<()> {
             image,
             workspace,
             portable,
-        } => unpack(&image, &workspace, portable),
+            metadata,
+        } => unpack(&image, &workspace, portable, metadata.mount_point()?),
         Command::Pack {
             workspace,
             image,
@@ -73,7 +77,7 @@ fn open(path: &Path) -> Result<Filesystem> {
     Filesystem::open(Arc::new(FileDevice::open(path)?)).context("open EROFS image")
 }
 
-fn unpack(path: &Path, workspace: &Path, portable: bool) -> Result<()> {
+fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String) -> Result<()> {
     let image = open(path)?;
     let sb = image.superblock();
     let volume = Volume {
@@ -82,7 +86,7 @@ fn unpack(path: &Path, workspace: &Path, portable: bool) -> Result<()> {
         uuid: sb.uuid,
         name: sb.volume_name_str().to_owned(),
     };
-    fs_workspace::unpack(&image, volume, workspace, portable)
+    fs_workspace::unpack(&image, volume, workspace, portable, mount_point)
 }
 
 impl Image for Filesystem {
@@ -124,7 +128,7 @@ impl Image for Filesystem {
 }
 
 fn pack(workspace: &Path, path: &Path, lz4hc: bool, metadata: &PackMetadata) -> Result<()> {
-    let tree = Tree::read(workspace, &metadata.load()?)?;
+    let tree = Tree::read(workspace, metadata.load()?)?;
     let block = tree.volume.block_size;
     ensure!(
         block.is_power_of_two() && (512..=65536).contains(&block),

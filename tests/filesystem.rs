@@ -28,6 +28,7 @@ fn round_trip(tool: &str, pack_args: &[&str]) {
     fs::write(path.join("work/root/app"), &data).unwrap();
     fs::hard_link(path.join("work/root/app"), path.join("work/root/hard")).unwrap();
     symlink("app", path.join("work/root/alias")).unwrap();
+    fs::write(path.join("work/root/odd [name]#*"), b"odd").unwrap();
 
     let entry = |mode, label| {
         json!({
@@ -35,15 +36,21 @@ fn round_trip(tool: &str, pack_args: &[&str]) {
             "xattrs": {"security.selinux": label}
         })
     };
-    let manifest = json!({
+    let mut manifest = json!({
         "volume": {"block_size": 4096, "image_size": 16777216, "uuid": vec![0; 16], "name": "fixture"},
         "entries": {
             "": entry(0o40755, "u:object_r:rootfs:s0"),
             "app": entry(0o100755, "u:object_r:system_file:s0\0"),
             "hard": entry(0o100755, "u:object_r:system_file:s0\0"),
-            "alias": entry(0o120777, "u:object_r:system_link:s0")
+            "alias": entry(0o120777, "u:object_r:system_link:s0"),
+            "odd [name]#*": entry(0o100640, "u:object_r:odd_file:s0\0")
         }
     });
+    manifest["entries"]["app"]["xattrs"]["user.binary"] = json!([0, 255]);
+    manifest["entries"]["app"]["xattrs"]["security.capability"] = json!([
+        1, 0, 0, 3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0
+    ]);
+    manifest["entries"]["hard"] = manifest["entries"]["app"].clone();
     fs::write(
         path.join("work/metadata.json"),
         serde_json::to_vec(&manifest).unwrap(),
@@ -59,7 +66,10 @@ fn round_trip(tool: &str, pack_args: &[&str]) {
             .unwrap()
     };
     let pack = [&["pack", "work", "built.img"], pack_args].concat();
-    for args in [pack.as_slice(), &["unpack", "built.img", "result"]] {
+    for args in [
+        pack.as_slice(),
+        &["unpack", "built.img", "result", "--mount-point", "/vendor"],
+    ] {
         let output = run(args);
         assert!(
             output.status.success(),
@@ -69,7 +79,36 @@ fn round_trip(tool: &str, pack_args: &[&str]) {
     }
     let result: Value =
         serde_json::from_slice(&fs::read(path.join("result/metadata.json")).unwrap()).unwrap();
-    assert_eq!(result["entries"], manifest["entries"]);
+    let config_path = path.join("result/fs_config");
+    let contexts_path = path.join("result/file_contexts");
+    let config = fs::read_to_string(&config_path).unwrap();
+    let contexts = fs::read_to_string(&contexts_path).unwrap();
+    assert_eq!(
+        config,
+        " 1000 1000 0755\nvendor/alias 1000 1000 0777\nvendor/app 1000 1000 0755\nvendor/hard 1000 1000 0755\n"
+    );
+    assert!(contexts.contains("/vendor -d u:object_r:rootfs:s0\n"));
+    assert!(contexts.contains("/vendor/app -- u:object_r:system_file:s0\n"));
+    assert!(contexts.contains(r"/vendor/odd\x20\[name\]\x23\* -- u:object_r:odd_file:s0"));
+    assert_eq!(result["mount_point"], "/vendor");
+    let entries = &result["entries"];
+    assert_eq!(entries[""]["selinux_without_nul"], true);
+    assert_eq!(entries["app"]["mode"], 0o100000);
+    assert!(entries["app"].get("uid").is_none());
+    assert!(entries["app"]["xattrs"].get("security.selinux").is_none());
+    assert_eq!(entries["app"]["xattrs"]["user.binary"], json!([0, 255]));
+    let capability = entries["app"]["xattrs"]["security.capability"]
+        .as_str()
+        .unwrap();
+    let raw_capability = manifest["entries"]["app"]["xattrs"]["security.capability"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_u64().unwrap() as u8)
+        .collect::<Vec<_>>();
+    assert_eq!(capability.as_bytes(), raw_capability);
+    assert_eq!(entries["odd [name]#*"]["uid"], 1000);
+    assert_eq!(entries["odd [name]#*"]["mode"], 0o100640);
     if tool == "ext4" {
         let image = fs::read(path.join("built.img")).unwrap();
         let compat = u32::from_le_bytes(image[0x45c..0x460].try_into().unwrap());
@@ -77,6 +116,36 @@ fn round_trip(tool: &str, pack_args: &[&str]) {
     }
     assert_eq!(fs::read(path.join("result/root/hard")).unwrap(), data);
     assert_eq!(result["volume"]["name"], manifest["volume"]["name"]);
+
+    fs::write(
+        &config_path,
+        config.replace("vendor/app 1000 1000 0755\n", ""),
+    )
+    .unwrap();
+    let missing = run(&["pack", "result", "missing.img"]);
+    assert!(!missing.status.success(), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("missing workspace fs_config entry"));
+    assert!(!path.join("missing.img").exists());
+
+    let edited_config = config.replace("1000 1000 0755", "123 456 0710");
+    let edited_contexts = contexts.replace("system_file:s0", "vendor_file:s0");
+    fs::write(&config_path, &edited_config).unwrap();
+    fs::write(&contexts_path, &edited_contexts).unwrap();
+    let repack = run(&["pack", "result", "edited.img"]);
+    assert!(repack.status.success(), "{repack:?}");
+    let reextract = run(&["unpack", "edited.img", "edited", "--mount-point", "/vendor"]);
+    assert!(reextract.status.success(), "{reextract:?}");
+    assert_eq!(
+        fs::read_to_string(path.join("edited/fs_config")).unwrap(),
+        edited_config
+    );
+    assert_eq!(
+        fs::read_to_string(path.join("edited/file_contexts")).unwrap(),
+        edited_contexts
+    );
+    let edited: Value =
+        serde_json::from_slice(&fs::read(path.join("edited/metadata.json")).unwrap()).unwrap();
+    assert_eq!(edited["entries"], result["entries"]);
 
     fs::write(path.join("work/root/inherit"), b"inherited label").unwrap();
     fs::create_dir(path.join("work/root/bin")).unwrap();
@@ -110,48 +179,43 @@ fn round_trip(tool: &str, pack_args: &[&str]) {
         "overrides.json",
     ]);
     assert!(pack.status.success(), "{pack:?}");
-    let unpack = run(&["unpack", "with-new.img", "with-new"]);
+    let unpack = run(&[
+        "unpack",
+        "with-new.img",
+        "with-new",
+        "--mount-point",
+        "/vendor",
+    ]);
     assert!(unpack.status.success(), "{unpack:?}");
     let metadata: Value =
         serde_json::from_slice(&fs::read(path.join("with-new/metadata.json")).unwrap()).unwrap();
     let entries = &metadata["entries"];
-    assert_eq!(entries["app"], manifest["entries"]["app"]);
+    assert_eq!(entries["app"], result["entries"]["app"]);
+    assert_eq!(entries["inherit"]["selinux_without_nul"], true);
+    assert!(entries["bin/automatic"].get("xattrs").is_none());
+    let config = fs::read_to_string(path.join("with-new/fs_config")).unwrap();
+    assert!(config.contains("vendor/app 1000 1000 0755\n"));
+    assert!(config.contains("vendor/bin/automatic 1000 1001 0750 capabilities=0x2\n"));
+    assert!(config.contains("vendor/bin/manual 123 456 0710\n"));
+    let contexts = fs::read_to_string(path.join("with-new/file_contexts")).unwrap();
+    assert!(contexts.contains("/vendor/inherit -- u:object_r:rootfs:s0\n"));
+    assert!(contexts.contains("/vendor/bin/automatic -- u:object_r:exact_exec:s0\n"));
+    assert!(contexts.contains("/vendor/bin/manual -- u:object_r:manual_exec:s0\n"));
+    assert!(contexts.contains("/vendor/bin/pcre9 -- u:object_r:pcre_exec:s0\n"));
+    assert!(!contexts.contains("/vendor/bin/clear"));
+    let repack = run(&["pack", "with-new", "with-capability.img"]);
+    assert!(repack.status.success(), "{repack:?}");
+    let unpack = run(&[
+        "unpack",
+        "with-capability.img",
+        "with-capability",
+        "--mount-point",
+        "/vendor",
+    ]);
+    assert!(unpack.status.success(), "{unpack:?}");
     assert_eq!(
-        entries["inherit"]["xattrs"]["security.selinux"],
-        manifest["entries"][""]["xattrs"]["security.selinux"],
-    );
-    let auto = &entries["bin/automatic"];
-    assert_eq!(auto["mode"], 0o100750);
-    assert_eq!(auto["uid"], 1000);
-    assert_eq!(auto["gid"], 1001);
-    assert_eq!(
-        auto["xattrs"]["security.selinux"],
-        "u:object_r:exact_exec:s0\0"
-    );
-    let capability = auto["xattrs"]["security.capability"]
-        .as_str()
-        .unwrap()
-        .as_bytes();
-    assert_eq!(
-        capability,
-        &[1, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    );
-    let manual = &entries["bin/manual"];
-    assert_eq!(manual["mode"], 0o100710);
-    assert_eq!(manual["uid"], 123);
-    assert_eq!(manual["gid"], 456);
-    assert_eq!(
-        manual["xattrs"]["security.selinux"],
-        "u:object_r:manual_exec:s0\0"
-    );
-    assert!(
-        entries["bin/clear"]["xattrs"]
-            .get("security.selinux")
-            .is_none()
-    );
-    assert_eq!(
-        entries["bin/pcre9"]["xattrs"]["security.selinux"],
-        "u:object_r:pcre_exec:s0\0",
+        fs::read_to_string(path.join("with-capability/fs_config")).unwrap(),
+        config
     );
 }
 
@@ -209,7 +273,16 @@ fn portable_workspaces_preserve_link_types_and_image_metadata() {
         run(&["unpack", "rebuilt.img", "out", "--portable"]);
         let after: serde_json::Value =
             serde_json::from_slice(&fs::read(path.join("out/metadata.json")).unwrap()).unwrap();
-        assert_eq!(after["entries"], manifest["entries"]);
+        let before: serde_json::Value =
+            serde_json::from_slice(&fs::read(path.join("portable/metadata.json")).unwrap())
+                .unwrap();
+        assert_eq!(after["entries"], before["entries"]);
+        for file in ["fs_config", "file_contexts"] {
+            assert_eq!(
+                fs::read(path.join("out").join(file)).unwrap(),
+                fs::read(path.join("portable").join(file)).unwrap()
+            );
+        }
         assert_eq!(after["hardlinks"].as_object().unwrap().len(), 2);
         assert_eq!(after["hardlinks"]["data"], after["hardlinks"]["other"]);
         assert!(
