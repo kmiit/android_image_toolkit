@@ -5,6 +5,7 @@ Android Image Toolkit
 ## 构建
 
 ```sh
+git submodule update --init --recursive
 cargo build --release --locked
 ./target/release/ait tools
 
@@ -92,7 +93,7 @@ ait dtb apply board.dtb board-merged.dtb overlay.dtbo
 ait dtb decompile board.dtb board.decoded.dts --sort
 ```
 
-`dtb` 在构建时用 C 编译器、Bison 和 Flex 生成 DTC，并将其嵌入 `ait`。运行时从私有临时目录调用内嵌程序，无需安装 `dtc`。支持 DTC 原生的 `/include/` 与 `/incbin/`。使用 C `#include` 或宏的内核 DTS 须先用相应源码树的预处理配置展开。反编译保留设备树内容，原源码的注释和格式无法从 DTB 恢复。
+`dtb` 从固定版本的 `third_party/dtc` Git 子模块构建 DTC，构建时需要 C 编译器、Bison 和 Flex。运行时从私有临时目录调用内嵌程序，无需安装 `dtc`。支持 DTC 原生的 `/include/` 与 `/incbin/`。使用 C `#include` 或宏的内核 DTS 须先用相应源码树的预处理配置展开。反编译保留设备树内容，原源码的注释和格式无法从 DTB 恢复。
 
 ## OTA payload
 

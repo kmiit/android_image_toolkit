@@ -19,9 +19,13 @@ fn build_dtc() {
         "treesource.c",
         "util.c",
     ];
-    let source = PathBuf::from("vendor/dtc");
+    let source = PathBuf::from("third_party/dtc");
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     println!("cargo:rerun-if-changed={}", source.display());
+    assert!(
+        source.join("dtc.c").is_file(),
+        "DTC submodule is missing. Run git submodule update --init third_party/dtc"
+    );
 
     assert_eq!(
         env::var("CARGO_CFG_TARGET_FAMILY").as_deref(),

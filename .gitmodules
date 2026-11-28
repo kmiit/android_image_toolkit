@@ -1,0 +1,3 @@
+[submodule "dtc"]
+	path = third_party/dtc
+	url = https://github.com/LineageOS/android_external_dtc
