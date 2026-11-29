@@ -66,7 +66,10 @@ fn build_dtc() {
     )
     .expect("write DTC version header");
 
-    let compiler = cc::Build::new().opt_level(2).debug(false).get_compiler();
+    let compiler = cc::Build::new()
+        .opt_level_str("s")
+        .debug(false)
+        .get_compiler();
     let windows_resource = windows.then(|| {
         assert!(
             !compiler.is_like_msvc(),
@@ -116,6 +119,15 @@ fn build_dtc() {
             .arg(&output);
         if windows || (matches!(target_os.as_str(), "linux" | "android") && static_crt) {
             command.arg("-static");
+        }
+        match target_os.as_str() {
+            "linux" | "android" | "windows" => {
+                command.arg("-Wl,--gc-sections,-s");
+            }
+            "macos" => {
+                command.arg("-Wl,-dead_strip,-x");
+            }
+            _ => {}
         }
         if let Some((entry, resource)) = &windows_resource {
             command.arg("-Dmain=ait_tool_main").arg(entry).arg(resource);
