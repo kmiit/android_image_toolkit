@@ -10,12 +10,14 @@ use anyhow::Result;
 
 use crate::files;
 
+#[cfg(feature = "dump")]
+mod export;
 #[cfg(feature = "dtb")]
 mod fdt;
 #[cfg(feature = "dtbo")]
 mod table;
 
-#[cfg(feature = "dtb")]
+#[cfg(any(feature = "dtb", feature = "dump"))]
 const FDT_MAGIC: u32 = 0xd00dfeed;
 
 #[derive(clap::Args)]
@@ -164,6 +166,12 @@ pub fn unpack(path: &Path, directory: &Path) -> Result<()> {
         table::MAGIC => table::unpack(input, directory),
         _ => anyhow::bail!("unrecognized or disabled device tree format"),
     }
+}
+
+#[cfg(feature = "dump")]
+pub fn dump(path: &Path, directory: &Path) -> Result<()> {
+    unpack(path, directory)?;
+    files::cleanup_directory_on_error(directory, export::named_entries(path, directory))
 }
 
 fn repack(directory: &Path, output: &Path) -> Result<()> {

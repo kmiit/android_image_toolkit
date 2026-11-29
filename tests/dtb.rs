@@ -88,15 +88,15 @@ fn dtb_round_trips_concatenated_entries_with_padding() {
             .output()
             .unwrap()
     };
-    for (dts, dtb, model) in [
-        ("first.dts", "first.dtb", "first"),
-        ("last.dts", "last.dtb", "last"),
+    for (dts, dtb, property) in [
+        ("first.dts", "first.dtb", r#"model = "First Board/Rev A""#),
+        (
+            "last.dts",
+            "last.dtb",
+            r#"compatible = "vendor,last", "vendor,base""#,
+        ),
     ] {
-        fs::write(
-            dir.join(dts),
-            format!("/dts-v1/; / {{ model = \"{model}\"; }};"),
-        )
-        .unwrap();
+        fs::write(dir.join(dts), format!("/dts-v1/; / {{ {property}; }};")).unwrap();
         let result = run(&["compile", dts, dtb]);
         assert!(result.status.success(), "{result:?}");
     }
@@ -130,8 +130,45 @@ fn dtb_round_trips_concatenated_entries_with_padding() {
     assert!(
         fs::read_to_string(dir.join("last-decoded.dts"))
             .unwrap()
-            .contains("\"last\"")
+            .contains("\"vendor,last\"")
     );
+
+    #[cfg(feature = "dump")]
+    {
+        let result = Command::new(env!("CARGO_BIN_EXE_ait"))
+            .current_dir(dir)
+            .args(["dump", "bundle.dtb", "dump"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let output = dir.join("dump");
+        let list = fs::read_to_string(output.join("all_files.txt")).unwrap();
+        let hashes = fs::read_to_string(output.join("all_files.sha256")).unwrap();
+        for (stem, binary, model) in [
+            ("01_dtbdump_First_Board_Rev_A", &first, "First Board/Rev A"),
+            ("02_dtbdump_vendor,last", &last, "vendor,last"),
+        ] {
+            let dtb = format!("dtb/{stem}.dtb");
+            let dts = format!("dts/{stem}.dts");
+            assert_eq!(&fs::read(output.join(&dtb)).unwrap(), binary);
+            assert!(
+                fs::read_to_string(output.join(&dts))
+                    .unwrap()
+                    .contains(model)
+            );
+            for path in [dtb, dts] {
+                assert!(list.lines().any(|line| line == path));
+                assert!(
+                    hashes
+                        .lines()
+                        .any(|line| line.ends_with(&format!("  {path}")))
+                );
+            }
+        }
+        let result = run(&["repack", "dump", "dump-repacked.dtb"]);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fs::read(dir.join("dump-repacked.dtb")).unwrap(), image);
+    }
 }
 
 #[test]
@@ -425,6 +462,29 @@ fn dtb_dispatches_android_tables_and_decompiles_compressed_entries() {
             .success()
     );
     assert_eq!(fs::read(dir.join("raw.bin")).unwrap(), stored);
+
+    #[cfg(feature = "dump")]
+    {
+        let result = run(&["dump", "table.img", "dump"]);
+        assert!(result.status.success(), "{result:?}");
+        let output = dir.join("dump");
+        assert_eq!(fs::read(output.join("dtbo.0")).unwrap(), stored);
+        assert_eq!(
+            fs::read(output.join("dtb/01_dtbdump_fixture.dtb")).unwrap(),
+            plain
+        );
+        assert!(
+            fs::read_to_string(output.join("dts/01_dtbdump_fixture.dts"))
+                .unwrap()
+                .contains("\"fixture\"")
+        );
+        assert!(
+            fs::read_to_string(output.join("all_files.sha256"))
+                .unwrap()
+                .contains("  dts/01_dtbdump_fixture.dts\n")
+        );
+    }
+
     assert!(
         !run(&["dtb", "extract", "table.img", "1", "outside.dtb"])
             .status

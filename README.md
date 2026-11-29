@@ -102,9 +102,11 @@ ait dump extracted-firmware/ dump-out --portable
 
 `dump` 按文件内容识别 ZIP、TAR、gzip/LZ4/XZ、payload、super、Android sparse、ext4、EROFS、boot、ramdisk 和 DTB/DTBO，也会匹配目录中的 `*.transfer.list` 与 `*.new.dat[.br|.xz]`。它提取全部分区，保留原条目和生成的镜像，并在每个展开的嵌套文件旁建立 `<文件名>.dump/`。例如 OTA ZIP 里的 `payload.bin` 会展开到 `dump-out/payload.bin.dump/`，其中 `system.img` 的文件位于 `system.img.dump/root/`。
 
-boot 镜像的内核段保存在 `boot.img.dump/kernel`。内核模块保留在各分区或 ramdisk 的原路径下，例如 `vendor_dlkm.img.dump/root/lib/modules/`。独立 DTB 段和 DTBO 表展开为 `dtb.N`、`dtbo.N`，DTBO 条目保留镜像中的编码。附加在内核段里的 DTB 随原始 `kernel` 保存。
+boot 镜像的内核段保存在 `boot.img.dump/kernel`。内核模块保留在各分区或 ramdisk 的原路径下，例如 `vendor_dlkm.img.dump/root/lib/modules/`。独立 DTB 段和 DTBO 表生成可回包的 `dtb.N`、`dtbo.N` 条目。附加在内核段里的 DTB 随原始 `kernel` 保存。
 
-完成后，`all_files.txt` 按路径排序列出普通文件和符号链接，`all_files.sha256` 记录普通文件的校验值。两份清单都使用相对于输出根目录的路径。路径中的反斜杠、换行和回车按 GNU 校验清单格式转义。若输入已有同名文件，新清单会写入 `.ait-manifests/` 或带编号的子目录。
+设备树工作区也会在 `dtb/` 导出解码后的 `.dtb`。启用 `dtb` feature 时，文件名按 DumprX 的 `01_dtbdump_<model>` 风格编号，`dts/` 会生成同名 `.dts`。命名优先使用根节点的 `model`，其次使用第一个 `compatible`，最后使用纯编号 `01_dtbdump`。例如 `dtb/01_dtbdump_example.dtb` 对应 `dts/01_dtbdump_example.dts`。仅启用 `dtbo` 时，解码后的 `.dtb` 使用纯编号。
+
+每次 `ait dump` 完成提取后自动生成 `all_files.txt` 和 `all_files.sha256`，涵盖同次导出的 DTB 和 DTS。路径清单按相对路径排序，列出普通文件和符号链接。SHA-256 清单记录普通文件的校验值。路径中的反斜杠、换行和回车按 GNU 校验清单格式转义。若输入已有同名文件，新清单会写入 `.ait-manifests/` 或带编号的子目录。
 
 ```sh
 cd dump-out

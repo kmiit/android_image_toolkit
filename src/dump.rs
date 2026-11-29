@@ -149,7 +149,7 @@ impl Args {
                 return crate::ramdisk::unpack(input, output, self.portable, "/".to_owned());
             }
             #[cfg(any(feature = "dtb", feature = "dtbo"))]
-            Kind::DeviceTree => return crate::dtb::unpack(input, output),
+            Kind::DeviceTree => return crate::dtb::dump(input, output),
         }
         files::cleanup_directory_on_error(output, self.scan(output, layer + 1, boot_parts))
     }

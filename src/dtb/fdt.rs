@@ -197,6 +197,13 @@ pub(super) fn decompile(bytes: &[u8], output: &Path, sort: bool) -> Result<()> {
     })
 }
 
+#[cfg(feature = "dump")]
+pub(super) fn decompile_quiet(input: &Path, output: &Path) -> Result<()> {
+    execute(input, output, ["dtb", "dts"], |command| {
+        command.arg("-q");
+    })
+}
+
 pub(super) fn apply(
     base: &[u8],
     output: &Path,
