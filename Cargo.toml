@@ -42,8 +42,9 @@ pcre2 = { version = "0.2.11", optional = true }
 prost = { version = "0.14", optional = true }
 rayon = { version = "1.12", optional = true }
 rust-fs-core = { version = "0.5.1", optional = true }
-rust-fs-erofs = { version = "0.6", optional = true }
-rust-fs-ext4 = { version = "0.8", optional = true }
+# These upstream revisions use the same rust-fs-core version.
+rust-fs-erofs = { git = "https://github.com/antimatter-studios/rust-fs-erofs", rev = "58799754b0f0a42b73c49dc198f64574d84a9dba", optional = true }
+rust-fs-ext4 = { git = "https://github.com/antimatter-studios/rust-fs-ext4", rev = "ffbe9644de6456b846b39be8e545df264301c3b9", optional = true }
 serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
 sha1 = { version = "0.11", optional = true }
@@ -59,7 +60,3 @@ tempfile = "3"
 
 [build-dependencies]
 cc = { version = "1", optional = true }
-
-[patch.crates-io]
-rust-fs-core = { path = "compat/rust-fs-core-03" }
-rust-fs-core-04 = { package = "rust-fs-core", path = "compat/rust-fs-core-04" }
