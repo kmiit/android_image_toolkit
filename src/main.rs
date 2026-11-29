@@ -2,6 +2,8 @@ use clap::Parser;
 
 #[cfg(any(feature = "avb", feature = "boot"))]
 mod avb;
+#[cfg(any(feature = "avb", feature = "boot", feature = "dtb"))]
+mod avb_footer;
 #[cfg(feature = "boot")]
 mod boot;
 #[cfg(feature = "compression")]

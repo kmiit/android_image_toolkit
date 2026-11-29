@@ -7,17 +7,16 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::image::{check_range, copy_at};
+use crate::{
+    avb_footer::{self, FOOTER_SIZE, VBMETA_HEADER_SIZE, VBMETA_MAGIC},
+    image::{check_range, copy_at},
+};
 
 #[cfg(feature = "avb")]
 mod command;
 #[cfg(feature = "avb")]
 pub use command::{Args, run};
 
-const FOOTER_SIZE: usize = 64;
-const FOOTER_MAGIC: &[u8; 4] = b"AVBf";
-const VBMETA_MAGIC: &[u8; 4] = b"AVB0";
-const VBMETA_HEADER_SIZE: usize = 256;
 const HASH_TAG: u64 = 2;
 const DESCRIPTOR_HEADER_SIZE: u64 = 16;
 const HASH_FIELDS_SIZE: usize = 116;
@@ -34,37 +33,20 @@ pub struct Footer {
 
 impl Footer {
     pub fn read(input: &mut File, len: u64) -> Result<Option<Self>> {
-        let Some(offset) = len.checked_sub(FOOTER_SIZE as u64) else {
+        let Some(header) = avb_footer::Header::read(input, len)? else {
             return Ok(None);
         };
-        let mut bytes = [0; FOOTER_SIZE];
-        read_at(input, offset, &mut bytes)?;
-        if &bytes[..4] != FOOTER_MAGIC {
-            return Ok(None);
-        }
-        let version_major = be32(&bytes, 4);
-        let version_minor = be32(&bytes, 8);
-        ensure!(
-            version_major == 1,
-            "unsupported AVB footer version {version_major}.{version_minor}"
-        );
-        let original_size = be64(&bytes, 12);
-        let vbmeta_offset = be64(&bytes, 20);
-        let vbmeta_size = be64(&bytes, 28);
-        ensure!(
-            original_size <= vbmeta_offset,
-            "AVB footer VBMeta overlaps the original image"
-        );
-        check_range(vbmeta_offset, vbmeta_size, offset, "AVB footer VBMeta")?;
+        let (version_major, version_minor) = header.version();
+        let (vbmeta_offset, vbmeta_size) = header.vbmeta();
         let vbmeta =
             Vbmeta::read(input, vbmeta_offset, vbmeta_size).context("parse AVB footer VBMeta")?;
         Ok(Some(Self {
             version_major,
             version_minor,
-            original_size,
+            original_size: header.original_size(),
             vbmeta_offset,
             vbmeta_size,
-            offset,
+            offset: len - FOOTER_SIZE as u64,
             vbmeta,
         }))
     }

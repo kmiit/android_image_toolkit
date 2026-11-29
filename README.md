@@ -106,6 +106,8 @@ boot 镜像的内核段保存在 `boot.img.dump/kernel`。内核模块保留在�
 
 设备树工作区也会在 `dtb/` 导出解码后的 `.dtb`。启用 `dtb` feature 时，文件名按 DumprX 的 `01_dtbdump_<model>` 风格编号，`dts/` 会生成同名 `.dts`。命名优先使用根节点的 `model`，其次使用第一个 `compatible`，最后使用纯编号 `01_dtbdump`。例如 `dtb/01_dtbdump_example.dtb` 对应 `dts/01_dtbdump_example.dts`。仅启用 `dtbo` 时，解码后的 `.dtb` 使用纯编号。
 
+命名的 `.dtb` 按 FDT 头的 `totalsize` 写出，自动剔除条目外的填充。带 AVB footer 的裸 DTB 镜像按 footer 的 `original_size` 限定解析范围。DTBO 镜像按表条目的偏移和长度读取，分区尾部的填充、VBMeta 和 AVB footer 都在导出范围之外。用于回包的裸 `dtb.N` 保留原始数据范围内的零填充。
+
 每次 `ait dump` 完成提取后自动生成 `all_files.txt` 和 `all_files.sha256`，涵盖同次导出的 DTB 和 DTS。路径清单按相对路径排序，列出普通文件和符号链接。SHA-256 清单记录普通文件的校验值。路径中的反斜杠、换行和回车按 GNU 校验清单格式转义。若输入已有同名文件，新清单会写入 `.ait-manifests/` 或带编号的子目录。
 
 ```sh

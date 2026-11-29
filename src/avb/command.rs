@@ -7,11 +7,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256, Sha512};
 
-use super::{
-    DESCRIPTOR_HEADER_SIZE, FOOTER_MAGIC, FOOTER_SIZE, Footer, HASH_FIELDS_SIZE, HASH_TAG,
-    VBMETA_HEADER_SIZE, VBMETA_MAGIC, Vbmeta,
-};
+use super::{DESCRIPTOR_HEADER_SIZE, Footer, HASH_FIELDS_SIZE, HASH_TAG, Vbmeta};
 use crate::{
+    avb_footer::{FOOTER_MAGIC, FOOTER_SIZE, VBMETA_HEADER_SIZE, VBMETA_MAGIC},
     files,
     image::{as_u32, copy_at},
 };

@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{Read, Write},
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use dtoolkit::{Node, fdt::Fdt};
 
-use crate::files;
+use crate::{avb_footer, files};
 
 #[cfg(not(windows))]
 const DTC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ait-dtc"));
@@ -51,9 +51,19 @@ fn blobs(mut bytes: &[u8]) -> Result<Vec<Blob<'_>>> {
     Ok(result)
 }
 
-pub(super) fn info(mut input: File) -> Result<()> {
+fn read_image(mut input: File) -> Result<Vec<u8>> {
+    let len = input.metadata()?.len();
+    let footer = avb_footer::Header::read(&mut input, len)?;
+    let size = footer.map_or(len, |footer| footer.original_size());
+    input.rewind()?;
     let mut bytes = Vec::new();
-    input.read_to_end(&mut bytes)?;
+    input.take(size).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 == size, "truncated FDT image");
+    Ok(bytes)
+}
+
+pub(super) fn info(input: File) -> Result<()> {
+    let bytes = read_image(input)?;
     let entries = blobs(&bytes)?;
     if entries.len() > 1 {
         println!("Concatenated FDT image, {} entries", entries.len());
@@ -93,13 +103,12 @@ fn info_blob(bytes: &[u8]) -> Result<()> {
 }
 
 pub(super) fn extract(
-    mut input: File,
+    input: File,
     index: Option<u32>,
     output: &mut impl Write,
     raw: bool,
 ) -> Result<()> {
-    let mut bytes = Vec::new();
-    input.read_to_end(&mut bytes)?;
+    let bytes = read_image(input)?;
     let entries = blobs(&bytes)?;
     let index = match index {
         Some(index) => index as usize,
@@ -113,9 +122,8 @@ pub(super) fn extract(
     Ok(())
 }
 
-pub(super) fn unpack(mut input: File, directory: &Path) -> Result<()> {
-    let mut bytes = Vec::new();
-    input.read_to_end(&mut bytes)?;
+pub(super) fn unpack(input: File, directory: &Path) -> Result<()> {
+    let bytes = read_image(input)?;
     let entries = blobs(&bytes)?;
     files::directory(directory, |directory| {
         for (index, entry) in entries.iter().enumerate() {

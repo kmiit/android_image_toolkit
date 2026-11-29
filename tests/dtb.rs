@@ -172,6 +172,85 @@ fn dtb_round_trips_concatenated_entries_with_padding() {
 }
 
 #[test]
+fn dtb_uses_avb_original_size_for_padded_images() {
+    const BLOCK: usize = 4096;
+    const FOOTER_SIZE: usize = 64;
+    const VBMETA_SIZE: usize = 256;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let ait = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ait"))
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = |args: &[&str]| {
+        let result = ait(args);
+        assert!(result.status.success(), "{args:?}: {result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    fs::write(
+        dir.join("board.dts"),
+        r#"/dts-v1/; / { model = "signed board"; };"#,
+    )
+    .unwrap();
+    run(&["dtb", "compile", "board.dts", "board.dtb"]);
+    let blob = fs::read(dir.join("board.dtb")).unwrap();
+    let mut original = blob.clone();
+    original.resize(BLOCK, 0);
+    original.extend_from_slice(&blob);
+    original.resize(2 * BLOCK, 0);
+
+    let vbmeta_at = 3 * BLOCK;
+    let mut image = original.clone();
+    image.resize(5 * BLOCK, 0);
+    image[vbmeta_at..vbmeta_at + 8].copy_from_slice(b"AVB0\0\0\0\x01");
+    let footer_at = image.len() - FOOTER_SIZE;
+    let footer = &mut image[footer_at..];
+    footer[..8].copy_from_slice(b"AVBf\0\0\0\x01");
+    footer[12..20].copy_from_slice(&(original.len() as u64).to_be_bytes());
+    footer[20..28].copy_from_slice(&(vbmeta_at as u64).to_be_bytes());
+    footer[28..36].copy_from_slice(&(VBMETA_SIZE as u64).to_be_bytes());
+    fs::write(dir.join("partition.img"), &image).unwrap();
+
+    assert!(run(&["dtb", "info", "partition.img"]).contains("2 entries"));
+    run(&["dtb", "extract", "partition.img", "1", "last.dtb"]);
+    assert_eq!(fs::read(dir.join("last.dtb")).unwrap(), blob);
+    run(&["dtb", "unpack", "partition.img", "parts"]);
+    run(&["dtb", "repack", "parts", "rebuilt.dtb"]);
+    assert_eq!(fs::read(dir.join("rebuilt.dtb")).unwrap(), original);
+
+    #[cfg(feature = "dump")]
+    {
+        run(&["dump", "partition.img", "dump"]);
+        let dtb = "dtb/02_dtbdump_signed_board.dtb";
+        let dts = "dts/02_dtbdump_signed_board.dts";
+        assert_eq!(fs::read(dir.join("dump").join(dtb)).unwrap(), blob);
+        assert!(
+            fs::read_to_string(dir.join("dump").join(dts))
+                .unwrap()
+                .contains("signed board")
+        );
+        let hashes = fs::read_to_string(dir.join("dump/all_files.sha256")).unwrap();
+        for path in [dtb, dts] {
+            assert!(
+                hashes
+                    .lines()
+                    .any(|line| line.ends_with(&format!("  {path}")))
+            );
+        }
+    }
+
+    image[footer_at + 20..footer_at + 28].copy_from_slice(&u64::MAX.to_be_bytes());
+    fs::write(dir.join("invalid.img"), image).unwrap();
+    let invalid = ait(&["dtb", "unpack", "invalid.img", "invalid"]);
+    assert!(!invalid.status.success());
+    assert!(!dir.join("invalid").exists());
+}
+
+#[test]
 fn dtb_applies_symbol_fixups_and_preserves_the_base_header() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path();
