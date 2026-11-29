@@ -115,7 +115,14 @@ fn dump_lists_files_and_writes_sha256sums_in_path_order() {
         &root.join("files.zip"),
         &[("z", b"abc"), ("sub/a file", b"a")],
     );
-    succeeds(root, &["dump", "files.zip", "out"]);
+    succeeds(root, &["dump", "files.zip", "out", "--threads", "4"]);
+    succeeds(root, &["dump", "files.zip", "serial", "--threads", "1"]);
+    for manifest in ["all_files.txt", "all_files.sha256"] {
+        assert_eq!(
+            fs::read(root.join("out").join(manifest)).unwrap(),
+            fs::read(root.join("serial").join(manifest)).unwrap()
+        );
+    }
     assert_eq!(
         fs::read_to_string(root.join("out/all_files.txt")).unwrap(),
         "sub/a file\nz\n"

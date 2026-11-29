@@ -2,11 +2,9 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, BufRead, BufReader, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
-
-#[cfg(any(feature = "payload", feature = "super", feature = "erofs"))]
-use std::num::NonZeroUsize;
 
 use anyhow::{Context, Result, ensure};
 
@@ -34,8 +32,7 @@ pub struct Args {
     /// Super metadata slot
     #[arg(long, default_value_t = 0)]
     slot: u32,
-    #[cfg(any(feature = "payload", feature = "super", feature = "erofs"))]
-    /// Maximum workers for partition and EROFS extraction
+    /// Maximum workers for extraction and checksums (defaults to available CPUs)
     #[arg(long)]
     threads: Option<NonZeroUsize>,
     #[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
@@ -93,7 +90,10 @@ impl Args {
                 .with_context(|| format!("unsupported firmware input {}", self.input.display()))?;
             self.expand(&self.input, &self.directory, kind, 0)?;
         }
-        files::cleanup_directory_on_error(&self.directory, manifest::write(&self.directory))
+        files::cleanup_directory_on_error(
+            &self.directory,
+            manifest::write(&self.directory, self.threads),
+        )
     }
 
     fn expand(&self, input: &Path, output: &Path, kind: Kind, layer: usize) -> Result<()> {

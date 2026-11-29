@@ -112,10 +112,9 @@ pub fn unpack(
         uuid: sb.uuid,
         name: sb.volume_name_str().to_owned(),
     };
-    let workers = threads.map_or_else(
-        || thread::available_parallelism().map_or(1, |count| count.get().min(8)),
-        NonZeroUsize::get,
-    );
+    let workers = threads
+        .or_else(|| thread::available_parallelism().ok())
+        .map_or(1, NonZeroUsize::get);
     workspace::unpack(&image, volume, workspace, portable, mount_point, |jobs| {
         let workers = workers.min(jobs.len());
         if workers <= 1 {

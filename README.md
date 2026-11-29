@@ -110,6 +110,8 @@ boot 镜像的内核段保存在 `boot.img.dump/kernel`。内核模块保留在�
 
 每次 `ait dump` 完成提取后自动生成 `all_files.txt` 和 `all_files.sha256`，涵盖同次导出的 DTB 和 DTS。路径清单按相对路径排序，列出普通文件和符号链接。SHA-256 清单记录普通文件的校验值。路径中的反斜杠、换行和回车按 GNU 校验清单格式转义。若输入已有同名文件，新清单会写入 `.ait-manifests/` 或带编号的子目录。
 
+`dump` 默认使用可用 CPU 数量的工作线程，可通过 `--threads N` 限制分区和 EROFS 提取以及 SHA-256 文件校验的并发。
+
 ```sh
 cd dump-out
 sha256sum -c all_files.sha256
@@ -245,7 +247,7 @@ ait ext4 unpack vendor.img vendor-work --mount-point /vendor
 ait ext4 pack vendor-work vendor-new.img
 ```
 
-`erofs unpack` 默认按文件并行提取，工作线程数取可用 CPU 数量，上限为 8。可用 `--threads N` 调整并发，`dump --threads N` 也会传递给 EROFS 后端。
+`erofs unpack` 默认按文件并行提取，工作线程数取可用 CPU 数量。可用 `--threads N` 调整并发，`dump --threads N` 也会传递给 EROFS 后端。
 
 `fs_config` 保存每个路径的 UID、GID、权限和可转换的 Linux capabilities。`file_contexts` 保存 SELinux 标签，并用节点类型和转义后的路径匹配。重新打包时会自动读取这两个文件，编辑规则即可修改已有条目的权限和标签。`unpack --mount-point` 指定输出规则里的路径前缀，默认为 `/`，打包时沿用工作区记录的前缀。
 

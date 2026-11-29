@@ -2,18 +2,28 @@ use std::{
     borrow::Cow,
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
+    thread,
 };
 
 use anyhow::{Context, Result};
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
 use crate::files;
 
 const FILES: &str = "all_files.txt";
 const SHA256: &str = "all_files.sha256";
+const BUFFER_SIZE: usize = 128 * 1024;
 
-pub(super) fn write(root: &Path) -> Result<()> {
+struct Entry {
+    path: String,
+    regular: bool,
+    digest: Option<[u8; 32]>,
+}
+
+pub(super) fn write(root: &Path, threads: Option<NonZeroUsize>) -> Result<()> {
     let mut entries = Vec::new();
     let mut directories = vec![String::new()];
     while let Some(directory) = directories.pop() {
@@ -30,33 +40,54 @@ pub(super) fn write(root: &Path) -> Result<()> {
             if kind.is_dir() {
                 directories.push(relative);
             } else if kind.is_file() || kind.is_symlink() {
-                entries.push((relative, kind.is_file()));
+                entries.push(Entry {
+                    path: relative,
+                    regular: kind.is_file(),
+                    digest: None,
+                });
             }
         }
     }
-    entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    let workers = threads
+        .or_else(|| thread::available_parallelism().ok())
+        .map_or(1, NonZeroUsize::get)
+        .min(entries.iter().filter(|entry| entry.regular).count());
+    let hash = |buffer: &mut Vec<u8>, entry: &mut Entry| -> Result<()> {
+        if entry.regular {
+            entry.digest = Some(
+                hash_file(&root.join(&entry.path), buffer)
+                    .with_context(|| format!("hash {:?}", entry.path))?,
+            );
+        }
+        Ok(())
+    };
+    if workers <= 1 {
+        let mut buffer = vec![0; BUFFER_SIZE];
+        entries
+            .iter_mut()
+            .try_for_each(|entry| hash(&mut buffer, entry))?;
+    } else {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .context("create dump checksum workers")?
+            .install(|| {
+                entries
+                    .par_iter_mut()
+                    .try_for_each_init(|| vec![0; BUFFER_SIZE], hash)
+            })?;
+    }
 
     let directory = manifest_directory(root)?;
     let mut listing = BufWriter::new(File::create_new(directory.join(FILES))?);
     let mut checksums = BufWriter::new(File::create_new(directory.join(SHA256))?);
-    let mut buffer = vec![0; 128 * 1024];
-    for (path, regular) in entries {
+    for Entry { path, digest, .. } in entries {
         let (prefix, name) = escaped(&path);
         writeln!(listing, "{prefix}{name}")?;
-        if regular {
-            let mut input = files::open(&root.join(&path))?;
-            let mut digest = Sha256::new();
-            loop {
-                let size = input
-                    .read(&mut buffer)
-                    .with_context(|| format!("hash {path:?}"))?;
-                if size == 0 {
-                    break;
-                }
-                digest.update(&buffer[..size]);
-            }
+        if let Some(digest) = digest {
             write!(checksums, "{prefix}")?;
-            for byte in digest.finalize() {
+            for byte in digest {
                 write!(checksums, "{byte:02x}")?;
             }
             writeln!(checksums, "  {name}")?;
@@ -68,6 +99,18 @@ pub(super) fn write(root: &Path) -> Result<()> {
         eprintln!("File manifests written to {}", directory.display());
     }
     Ok(())
+}
+
+fn hash_file(path: &Path, buffer: &mut [u8]) -> Result<[u8; 32]> {
+    let mut input = files::open(path)?;
+    let mut digest = Sha256::new();
+    loop {
+        let size = input.read(buffer)?;
+        if size == 0 {
+            return Ok(digest.finalize().into());
+        }
+        digest.update(&buffer[..size]);
+    }
 }
 
 fn manifest_directory(root: &Path) -> Result<PathBuf> {
