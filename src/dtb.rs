@@ -155,7 +155,7 @@ fn extract(path: &Path, index: Option<u32>, output: &mut impl Write, raw: bool) 
     }
 }
 
-fn unpack(path: &Path, directory: &Path) -> Result<()> {
+pub fn unpack(path: &Path, directory: &Path) -> Result<()> {
     let mut input = files::open(path)?;
     match read_magic(&mut input)? {
         #[cfg(feature = "dtb")]

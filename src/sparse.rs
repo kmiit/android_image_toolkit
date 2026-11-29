@@ -61,9 +61,7 @@ pub fn run(args: Args) -> Result<()> {
             }
             Ok(())
         }
-        Command::ToRaw { image, output } => {
-            files::write(&output, |output| scan(&image, Some(output)).map(|_| ()))
-        }
+        Command::ToRaw { image, output } => to_raw(&image, &output),
         Command::FromRaw {
             image,
             output,
@@ -71,6 +69,10 @@ pub fn run(args: Args) -> Result<()> {
             crc,
         } => files::write(&output, |output| encode(&image, output, block_size, crc)),
     }
+}
+
+pub fn to_raw(image: &Path, output: &Path) -> Result<()> {
+    files::write(output, |output| scan(image, Some(output)).map(|_| ()))
 }
 
 struct Summary {

@@ -8,6 +8,8 @@ mod boot;
 mod compression;
 #[cfg(any(feature = "dtb", feature = "dtbo"))]
 mod dtb;
+#[cfg(feature = "dump")]
+mod dump;
 #[cfg(feature = "erofs")]
 mod erofs;
 #[cfg(feature = "ext4")]
@@ -17,6 +19,7 @@ mod ext4;
     feature = "boot",
     feature = "compression",
     feature = "dtb",
+    feature = "dump",
     feature = "sparse",
     feature = "dtbo",
     feature = "erofs",
@@ -57,6 +60,9 @@ struct Cli {
 enum Tool {
     /// List the tools compiled into this binary
     Tools,
+    #[cfg(feature = "dump")]
+    /// Automatically extract firmware and its nested images
+    Dump(dump::Args),
     #[cfg(feature = "boot")]
     /// Inspect, unpack, or repack Android boot images
     Boot(boot::Args),
@@ -115,6 +121,8 @@ fn run() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        #[cfg(feature = "dump")]
+        Tool::Dump(args) => args.run(),
         #[cfg(feature = "boot")]
         Tool::Boot(args) => boot::run(args),
         #[cfg(feature = "ramdisk")]

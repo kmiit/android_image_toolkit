@@ -64,19 +64,27 @@ pub fn run(args: Args) -> Result<()> {
             slot,
             partition,
             threads,
-        } => {
-            let mut input = BufReader::new(files::open(&image)?);
-            ensure!(
-                !metadata_only(&mut input)?,
-                "metadata-only super image has no partition data"
-            );
-            with_image(input, slot, |metadata, size, chunks| {
-                extract(
-                    &metadata, &image, size, chunks, &directory, &partition, threads,
-                )
-            })
-        }
+        } => unpack(&image, &directory, slot, &partition, threads),
     }
+}
+
+pub fn unpack(
+    image: &Path,
+    directory: &Path,
+    slot: u32,
+    partitions: &[String],
+    threads: Option<NonZeroUsize>,
+) -> Result<()> {
+    let mut input = BufReader::new(files::open(image)?);
+    ensure!(
+        !metadata_only(&mut input)?,
+        "metadata-only super image has no partition data"
+    );
+    with_image(input, slot, |metadata, size, chunks| {
+        extract(
+            &metadata, image, size, chunks, directory, partitions, threads,
+        )
+    })
 }
 
 fn metadata_only(input: &mut (impl Read + Seek)) -> Result<bool> {

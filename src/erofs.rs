@@ -77,7 +77,7 @@ fn open(path: &Path) -> Result<Filesystem> {
     Filesystem::open(Arc::new(FileDevice::open(path)?)).context("open EROFS image")
 }
 
-fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String) -> Result<()> {
+pub fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String) -> Result<()> {
     let image = open(path)?;
     let sb = image.superblock();
     let volume = Volume {

@@ -88,7 +88,7 @@ fn open(path: &Path) -> Result<Filesystem> {
     Ok(image)
 }
 
-fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String) -> Result<()> {
+pub fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String) -> Result<()> {
     let image = open(path)?;
     let sb = &image.sb;
     let volume = Volume {

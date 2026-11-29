@@ -85,6 +85,21 @@ fn super_extract_uses_backup_metadata_and_parallelizes_sparse_extents() {
                 assert_eq!(fs::read(root.join(&output).join(name)).unwrap(), *bytes);
             }
         }
+        #[cfg(all(feature = "dump", feature = "sparse"))]
+        {
+            let output = format!("{image}-dump");
+            let result = ait(
+                root,
+                &["dump", image, &output, "--slot", "1", "--threads", "2"],
+            );
+            assert!(result.status.success(), "{result:?}");
+            let mut parts = root.join(&output);
+            if sparse {
+                parts.push("super.raw.img.dump");
+            }
+            assert_eq!(fs::read(parts.join("system_a.img")).unwrap(), contents);
+            assert_eq!(fs::read(parts.join("vendor_a.img")).unwrap(), vendor);
+        }
     }
 
     let end_of_first_extent =
@@ -134,6 +149,23 @@ fn sdat_applies_ranges_and_rejects_trailing_brotli_data() {
     let mut expected = vec![0; 5 * 4096];
     expected[4096..8192].fill(b'x');
     assert_eq!(fs::read(root.join("system.img")).unwrap(), expected);
+
+    #[cfg(feature = "dump")]
+    {
+        fs::create_dir(root.join("inputs")).unwrap();
+        for name in ["system.transfer.list", "system.new.dat.br"] {
+            fs::copy(root.join(name), root.join("inputs").join(name)).unwrap();
+        }
+        let result = ait(root, &["dump", "inputs", "out"]);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            fs::read(root.join("out/system.transfer.list.dump/system.img")).unwrap(),
+            expected
+        );
+        let invalid = ait(root, &["dump", "inputs", "inputs/out"]);
+        assert!(!invalid.status.success(), "{invalid:?}");
+        assert!(!root.join("inputs/out").exists());
+    }
 
     compressed.push(0);
     fs::write(data, compressed).unwrap();

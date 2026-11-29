@@ -1,7 +1,7 @@
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -32,7 +32,7 @@ enum Command {
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-enum Format {
+pub enum Format {
     Raw,
     Brotli,
     Xz,
@@ -45,14 +45,23 @@ pub fn run(args: Args) -> Result<()> {
         output,
         format,
     } = args.command;
+    reconstruct(&transfer_list, &new_data, &output, format)
+}
+
+pub fn reconstruct(
+    transfer_list: &Path,
+    new_data: &Path,
+    output: &Path,
+    format: Option<Format>,
+) -> Result<()> {
     let format = format.unwrap_or_else(|| match new_data.extension().and_then(|s| s.to_str()) {
         Some("br") => Format::Brotli,
         Some("xz") => Format::Xz,
         _ => Format::Raw,
     });
-    let transfer_list = BufReader::new(files::open(&transfer_list)?);
-    let mut data = files::open(&new_data)?;
-    files::write(&output, |output| match format {
+    let transfer_list = BufReader::new(files::open(transfer_list)?);
+    let mut data = files::open(new_data)?;
+    files::write(output, |output| match format {
         Format::Raw => unpack(transfer_list, &mut data, output),
         Format::Brotli => {
             let mut decoder = Decompressor::new(&mut data, 64 * 1024);

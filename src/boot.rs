@@ -410,7 +410,7 @@ fn info(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn unpack(path: &Path, directory: &Path) -> Result<()> {
+pub fn unpack(path: &Path, directory: &Path) -> Result<()> {
     let mut input = files::open(path)?;
     let len = input.metadata()?.len();
     let footer = Footer::read(&mut input, len)?;

@@ -91,23 +91,27 @@ pub fn run(args: Args) -> Result<()> {
             partition,
             source_dir,
             threads,
-        } => {
-            let payload = open(&input)?;
-            let options = ExtractOptions {
-                output_dir: directory.clone(),
+        } => extract(
+            &input,
+            &ExtractOptions {
+                output_dir: directory,
                 partitions: partition,
                 source_dir,
                 threads,
                 ..Default::default()
-            };
-            files::directory(&directory, |_| {
-                payload
-                    .extract(&options, &|_| ())
-                    .context("extract Android OTA partitions")?;
-                Ok(())
-            })
-        }
+            },
+        ),
     }
+}
+
+pub fn extract(input: &Path, options: &ExtractOptions) -> Result<()> {
+    let payload = open(input)?;
+    files::directory(&options.output_dir, |_| {
+        payload
+            .extract(options, &|_| ())
+            .context("extract Android OTA partitions")?;
+        Ok(())
+    })
 }
 
 fn open(input: &Path) -> Result<Payload> {

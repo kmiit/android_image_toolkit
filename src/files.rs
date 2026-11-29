@@ -72,6 +72,7 @@ pub fn write_named(
     feature = "boot",
     feature = "dtb",
     feature = "dtbo",
+    feature = "dump",
     feature = "erofs",
     feature = "ext4",
     feature = "payload",
@@ -90,11 +91,79 @@ pub fn directory(path: &Path, operation: impl FnOnce(&Path) -> Result<()>) -> Re
     builder
         .create(path)
         .with_context(|| format!("create {}", path.display()))?;
-    if let Err(error) = operation(path) {
+    cleanup_directory_on_error(path, operation(path))
+}
+
+#[cfg(any(
+    feature = "avb",
+    feature = "boot",
+    feature = "dtb",
+    feature = "dtbo",
+    feature = "dump",
+    feature = "erofs",
+    feature = "ext4",
+    feature = "payload",
+    feature = "super",
+    feature = "ramdisk"
+))]
+pub fn cleanup_directory_on_error(path: &Path, result: Result<()>) -> Result<()> {
+    if let Err(error) = result {
         if let Err(cleanup) = std::fs::remove_dir_all(path) {
             return Err(error.context(format!("cleanup of {} failed: {cleanup}", path.display())));
         }
         return Err(error);
     }
     Ok(())
+}
+
+#[cfg(any(
+    feature = "dump",
+    feature = "ext4",
+    feature = "erofs",
+    feature = "ramdisk"
+))]
+pub fn check_component(name: &str) -> Result<()> {
+    anyhow::ensure!(
+        !name.is_empty() && !name.contains(['/', '\0']),
+        "invalid path component {name:?}"
+    );
+    #[cfg(windows)]
+    anyhow::ensure!(
+        !name.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
+            && !name.ends_with(['.', ' '])
+            && !name.bytes().any(|byte| byte < 32)
+            && !windows_device_name(name),
+        "path component {name:?} cannot be represented by Windows"
+    );
+    Ok(())
+}
+
+#[cfg(all(
+    windows,
+    any(
+        feature = "dump",
+        feature = "ext4",
+        feature = "erofs",
+        feature = "ramdisk"
+    )
+))]
+fn windows_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap()
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|number| {
+            matches!(
+                number,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
 }

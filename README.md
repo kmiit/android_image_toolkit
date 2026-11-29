@@ -74,6 +74,7 @@ GitHub Actions 为 Linux x86_64/aarch64 提供 glibc 和静态 musl 产物，为
 
 | Cargo feature | 子命令 | 支持范围 |
 | --- | --- | --- |
+| `dump` | `dump` | 从本地固件归档、镜像或目录自动提取分区和文件 |
 | `boot` | `info`、`unpack`、`repack`、`create-init-boot` | AOSP boot header v0–v4、recovery、vendor_boot v3/v4，以及 ramdisk-only 的 init_boot v4 |
 | `ramdisk` | `info`、`unpack`、`pack` | CPIO newc / crc 读取、newc 写入、压缩检测、符号链接、硬链接及 Android 文件元数据 |
 | `compression` | `info`、`compress`、`decompress` | gzip、LZ4 frame、Android legacy LZ4、XZ |
@@ -89,6 +90,19 @@ GitHub Actions 为 Linux x86_64/aarch64 提供 glibc 和静态 musl 产物，为
 | `dtb` | `info`、`extract`、`unpack`、`repack`、`compile`、`decompile`、`apply` | 裸 FDT 与拼接 DTB，DTS/DTSI 转换和按顺序合并 overlay |
 
 解析和编解码复用 `abootimg-oxide`、`hadris-cpio-raw`、`lp-sparse-rs`、`flate2`、`lz4_flex`、`lzma-rust2` 等 Rust 库。
+
+## 提取整套固件
+
+```sh
+ait dump ota.zip dump-out --threads 4
+ait dump super.img super-out --slot 0
+ait dump ota-incremental.zip updated --source-dir old-images
+ait dump extracted-firmware/ dump-out --portable
+```
+
+`dump` 按文件内容识别 ZIP、TAR、gzip/LZ4/XZ、payload、super、Android sparse、ext4、EROFS、boot、ramdisk 和 DTB/DTBO，也会匹配目录中的 `*.transfer.list` 与 `*.new.dat[.br|.xz]`。它提取全部分区，保留原条目和生成的镜像，并在每个展开的嵌套文件旁建立 `<文件名>.dump/`。例如 OTA ZIP 里的 `payload.bin` 会展开到 `dump-out/payload.bin.dump/`，其中 `system.img` 的文件位于 `system.img.dump/root/`。
+
+`dump` 使用当前构建中已启用的镜像后端。目录或归档中的普通文件、APK/APEX 和未知格式会原样保留。ZIP/TAR 及目录输入中的符号链接会写成包含目标路径的文件。`.tar.md5` 按 TAR 读取。拆分的 super 和厂商专有封装需要先转换成受支持的输入格式。
 
 ## 修改 boot 或 init_boot 镜像里的 ramdisk
 

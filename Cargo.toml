@@ -6,7 +6,7 @@ rust-version = "1.100"
 description = "A feature-selectable Android image kitchen CLI"
 
 [features]
-default = ["boot", "ramdisk", "sparse", "dtbo", "avb", "payload-pack", "erofs", "ext4", "dtb", "super", "sdat"]
+default = ["boot", "ramdisk", "sparse", "dtbo", "avb", "payload-pack", "erofs", "ext4", "dtb", "super", "sdat", "dump"]
 avb = ["dep:getrandom", "dep:sha2", "dep:tempfile"]
 boot = ["dep:abootimg-oxide", "dep:sha1", "dep:tempfile"]
 ramdisk = ["compression", "dep:hadris-cpio-raw", "dep:serde", "dep:serde_json"]
@@ -14,6 +14,7 @@ compression = ["dep:flate2", "dep:lz4_flex", "dep:lzma-rust2", "dep:tempfile"]
 sparse = ["dep:crc32fast", "dep:lp-sparse-rs", "dep:tempfile", "dep:zerocopy"]
 dtb = ["dep:cc", "dep:dtoolkit", "dep:tempfile"]
 dtbo = ["dep:flate2", "dep:lz4_flex", "dep:tempfile"]
+dump = ["compression", "dep:tar", "dep:zip", "zip/deflate-flate2"]
 erofs = ["dep:crc32c", "dep:pcre2", "dep:rust-fs-erofs", "dep:rust-fs-core", "dep:serde", "dep:serde_json", "dep:tempfile"]
 ext4 = ["dep:pcre2", "dep:rust-fs-ext4", "dep:serde", "dep:serde_json", "dep:tempfile"]
 payload = ["dep:unpayload"]
@@ -47,6 +48,7 @@ serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
 sha1 = { version = "0.11", optional = true }
 sha2 = { version = "0.11", optional = true }
+tar = { version = "0.4", default-features = false, optional = true }
 tempfile = { version = "3", optional = true }
 unpayload = { version = "0.1.2", default-features = false, features = ["http"], optional = true }
 zerocopy = { version = "0.8", optional = true }

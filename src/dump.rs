@@ -1,0 +1,346 @@
+use std::{
+    ffi::{OsStr, OsString},
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+};
+
+#[cfg(any(feature = "payload", feature = "super"))]
+use std::num::NonZeroUsize;
+
+use anyhow::{Context, Result, ensure};
+
+use crate::{
+    compression::{self, Format},
+    files,
+};
+
+mod archive;
+
+const MAX_LAYERS: usize = 24;
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Local firmware archive, image, or directory
+    input: PathBuf,
+    /// New directory to write extracted files and workspaces
+    directory: PathBuf,
+    #[cfg(feature = "payload")]
+    /// Original partition images for an incremental A/B OTA
+    #[arg(long)]
+    source_dir: Option<PathBuf>,
+    #[cfg(feature = "super")]
+    /// Super metadata slot
+    #[arg(long, default_value_t = 0)]
+    slot: u32,
+    #[cfg(any(feature = "payload", feature = "super"))]
+    /// Maximum workers for partition extraction
+    #[arg(long)]
+    threads: Option<NonZeroUsize>,
+    #[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
+    /// Use portable layouts for filesystem and ramdisk workspaces
+    #[arg(long)]
+    portable: bool,
+}
+
+enum Kind {
+    Zip,
+    Tar,
+    Compressed(Format),
+    #[cfg(feature = "sparse")]
+    Sparse,
+    #[cfg(feature = "payload")]
+    Payload,
+    #[cfg(feature = "super")]
+    Super,
+    #[cfg(feature = "sdat")]
+    BlockOta {
+        partition: String,
+        data: PathBuf,
+    },
+    #[cfg(feature = "boot")]
+    Boot,
+    #[cfg(feature = "ext4")]
+    Ext4,
+    #[cfg(feature = "erofs")]
+    Erofs,
+    #[cfg(feature = "ramdisk")]
+    Ramdisk,
+    #[cfg(any(feature = "dtb", feature = "dtbo"))]
+    DeviceTree,
+}
+
+impl Args {
+    pub fn run(&self) -> Result<()> {
+        if self.input.metadata()?.is_dir() {
+            let source = self.input.canonicalize()?;
+            let parent = self
+                .directory
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            ensure!(
+                !parent.canonicalize()?.starts_with(&source),
+                "dump output must be outside the input directory"
+            );
+            return files::directory(&self.directory, |directory| {
+                copy_tree(&source, directory)?;
+                self.scan(directory, 0, false)
+            });
+        }
+        let kind = identify(&self.input, true)?
+            .with_context(|| format!("unsupported firmware input {}", self.input.display()))?;
+        self.expand(&self.input, &self.directory, kind, 0)
+    }
+
+    fn expand(&self, input: &Path, output: &Path, kind: Kind, layer: usize) -> Result<()> {
+        ensure!(layer < MAX_LAYERS, "too many layers of nested firmware");
+        let boot_parts = match &kind {
+            #[cfg(feature = "boot")]
+            Kind::Boot => true,
+            _ => false,
+        };
+        match kind {
+            Kind::Zip => files::directory(output, |out| archive::zip(input, out))?,
+            Kind::Tar => files::directory(output, |out| archive::tar(input, out))?,
+            Kind::Compressed(format) => files::directory(output, |out| {
+                let mut input_file = BufReader::new(files::open(input)?);
+                let file = out.join(decompressed_name(input));
+                files::write(&file, |output| {
+                    compression::decompress(format, &mut input_file, output)
+                })
+            })?,
+            #[cfg(feature = "sparse")]
+            Kind::Sparse => files::directory(output, |out| {
+                let name = input.file_stem().context("sparse image has no name")?;
+                let mut raw = name.to_os_string();
+                raw.push(".raw.img");
+                crate::sparse::to_raw(input, &out.join(raw))
+            })?,
+            #[cfg(feature = "payload")]
+            Kind::Payload => crate::payload::extract(
+                input,
+                &unpayload::ExtractOptions {
+                    output_dir: output.to_owned(),
+                    source_dir: self.source_dir.clone(),
+                    threads: self.threads,
+                    ..Default::default()
+                },
+            )?,
+            #[cfg(feature = "super")]
+            Kind::Super => crate::super_image::unpack(input, output, self.slot, &[], self.threads)?,
+            #[cfg(feature = "sdat")]
+            Kind::BlockOta { partition, data } => files::directory(output, |out| {
+                crate::sdat::reconstruct(input, &data, &out.join(format!("{partition}.img")), None)
+            })?,
+            #[cfg(feature = "boot")]
+            Kind::Boot => crate::boot::unpack(input, output)?,
+            #[cfg(feature = "ext4")]
+            Kind::Ext4 => return crate::ext4::unpack(input, output, self.portable, "/".to_owned()),
+            #[cfg(feature = "erofs")]
+            Kind::Erofs => {
+                return crate::erofs::unpack(input, output, self.portable, "/".to_owned());
+            }
+            #[cfg(feature = "ramdisk")]
+            Kind::Ramdisk => {
+                return crate::ramdisk::unpack(input, output, self.portable, "/".to_owned());
+            }
+            #[cfg(any(feature = "dtb", feature = "dtbo"))]
+            Kind::DeviceTree => return crate::dtb::unpack(input, output),
+        }
+        files::cleanup_directory_on_error(output, self.scan(output, layer + 1, boot_parts))
+    }
+
+    fn scan(&self, directory: &Path, layer: usize, boot_parts: bool) -> Result<()> {
+        let mut directories = vec![directory.to_owned()];
+        while let Some(directory) = directories.pop() {
+            // Collect the original entries before creating any nested workspaces.
+            let mut entries = fs::read_dir(&directory)?.collect::<io::Result<Vec<_>>>()?;
+            entries.sort_by_key(|entry| entry.file_name());
+            for entry in entries {
+                let kind = entry.file_type()?;
+                let path = entry.path();
+                if kind.is_dir() {
+                    directories.push(path);
+                } else if kind.is_file()
+                    && (!boot_parts
+                        || boot_ramdisk(&path)
+                        || entry.file_name() == "dtb"
+                        || entry.file_name() == "recovery_dtbo")
+                    && let Some(kind) = identify(&path, false)?
+                {
+                    #[cfg(feature = "ramdisk")]
+                    let kind =
+                        if boot_parts && matches!(kind, Kind::Compressed(_)) && boot_ramdisk(&path)
+                        {
+                            Kind::Ramdisk
+                        } else {
+                            kind
+                        };
+                    let mut name = entry.file_name();
+                    name.push(".dump");
+                    self.expand(&path, &directory.join(name), kind, layer)
+                        .with_context(|| format!("dump {}", path.display()))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn identify(path: &Path, top: bool) -> Result<Option<Kind>> {
+    #[cfg(feature = "sdat")]
+    if !top
+        && let Some(partition) = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .and_then(|name| name.strip_suffix(".new.dat.xz"))
+        && path
+            .with_file_name(format!("{partition}.transfer.list"))
+            .is_file()
+    {
+        return Ok(None);
+    }
+    #[cfg(feature = "sdat")]
+    if let Some(partition) = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .and_then(|name| name.strip_suffix(".transfer.list"))
+        .filter(|name| !name.is_empty())
+    {
+        for extension in [".new.dat", ".new.dat.br", ".new.dat.xz"] {
+            let data = path.with_file_name(format!("{partition}{extension}"));
+            if data.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+                return Ok(Some(Kind::BlockOta {
+                    partition: partition.to_owned(),
+                    data,
+                }));
+            }
+        }
+    }
+
+    let mut input = BufReader::with_capacity(16 * 1024, files::open(path)?);
+    let bytes = input.fill_buf()?;
+    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
+        // Preserve APKs, APEX packages and other ZIP-based files in a firmware tree.
+        return Ok((top
+            || path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip")))
+        .then_some(Kind::Zip));
+    }
+    if bytes.get(257..262) == Some(b"ustar") {
+        return Ok(Some(Kind::Tar));
+    }
+    #[cfg(feature = "boot")]
+    if bytes.starts_with(b"ANDROID!") || bytes.starts_with(b"VNDRBOOT") {
+        return Ok(Some(Kind::Boot));
+    }
+    #[cfg(feature = "payload")]
+    if bytes.starts_with(b"CrAU") {
+        return Ok(Some(Kind::Payload));
+    }
+    #[cfg(feature = "sparse")]
+    if bytes.starts_with(&lp_sparse::format::SPARSE_HEADER_MAGIC.to_le_bytes()) {
+        return Ok(Some(Kind::Sparse));
+    }
+    #[cfg(feature = "super")]
+    if [
+        liblp::get_primary_geometry_offset(),
+        liblp::get_backup_geometry_offset(),
+    ]
+    .into_iter()
+    .any(|offset| {
+        bytes.get(offset as usize..).is_some_and(|bytes| {
+            bytes.starts_with(&liblp::LP_METADATA_GEOMETRY_MAGIC.to_le_bytes())
+        })
+    }) {
+        return Ok(Some(Kind::Super));
+    }
+    #[cfg(feature = "ext4")]
+    if bytes.get(1080..1082) == Some(&[0x53, 0xef])
+        && matches!(bytes.get(1048..1052), Some([0..=6, 0, 0, 0]))
+    {
+        return Ok(Some(Kind::Ext4));
+    }
+    #[cfg(feature = "erofs")]
+    if bytes
+        .get(fs_erofs::EROFS_SUPER_OFFSET as usize..)
+        .is_some_and(|bytes| bytes.starts_with(&fs_erofs::EROFS_SUPER_MAGIC_V1.to_le_bytes()))
+    {
+        return Ok(Some(Kind::Erofs));
+    }
+    #[cfg(feature = "ramdisk")]
+    if bytes.starts_with(hadris_cpio_raw::NEWC_MAGIC)
+        || bytes.starts_with(hadris_cpio_raw::NEWC_CRC_MAGIC)
+    {
+        return Ok(Some(Kind::Ramdisk));
+    }
+    #[cfg(any(feature = "dtb", feature = "dtbo"))]
+    if (cfg!(feature = "dtb") && bytes.starts_with(&0xd00d_feedu32.to_be_bytes()))
+        || (cfg!(feature = "dtbo") && bytes.starts_with(&0xd7b7_ab1eu32.to_be_bytes()))
+    {
+        return Ok(Some(Kind::DeviceTree));
+    }
+    if !top
+        && bytes.starts_with(&[0x1f, 0x8b])
+        && !bytes
+            .get(2..10)
+            .is_some_and(|header| header[0] == 8 && header[1] & 0xe0 == 0)
+    {
+        return Ok(None);
+    }
+    let format = Format::detect(&mut input)?;
+    Ok((format != Format::Raw).then_some(Kind::Compressed(format)))
+}
+
+fn boot_ramdisk(path: &Path) -> bool {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| {
+            matches!(name, "ramdisk" | "vendor_ramdisk") || name.starts_with("vendor_ramdisk_")
+        })
+}
+
+fn decompressed_name(path: &Path) -> OsString {
+    if path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+        ["gz", "lz4", "xz"]
+            .iter()
+            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+    }) && let Some(stem) = path.file_stem()
+    {
+        return stem.to_os_string();
+    }
+    let mut name = path
+        .file_name()
+        .unwrap_or_else(|| OsStr::new("data"))
+        .to_os_string();
+    name.push(".raw");
+    name
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
+    let mut directories = vec![(source.to_owned(), destination.to_owned())];
+    while let Some((source, destination)) = directories.pop() {
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            files::check_component(name.to_str().context("input path must be UTF-8")?)?;
+            let path = destination.join(name);
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                fs::create_dir(&path)?;
+                directories.push((entry.path(), path));
+            } else if kind.is_symlink() {
+                File::create_new(&path)?
+                    .write_all(fs::read_link(entry.path())?.as_os_str().as_encoded_bytes())?;
+            } else {
+                io::copy(
+                    &mut files::open(&entry.path())?,
+                    &mut File::create_new(&path)?,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}

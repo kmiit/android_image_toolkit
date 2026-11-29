@@ -83,43 +83,7 @@ fn relative(root: &Path, path: &Path) -> Result<String> {
         .map(|parts| parts.join("/"))
 }
 
-pub fn check_component(name: &str) -> Result<()> {
-    ensure!(
-        !name.is_empty() && !name.contains(['/', '\0']),
-        "invalid path component {name:?}"
-    );
-    #[cfg(windows)]
-    ensure!(
-        !name.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
-            && !name.ends_with(['.', ' '])
-            && !name.bytes().any(|byte| byte < 32)
-            && !windows_device_name(name),
-        "path component {name:?} cannot be represented by Windows"
-    );
-    Ok(())
-}
-
-#[cfg(windows)]
-fn windows_device_name(name: &str) -> bool {
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap()
-        .trim_end()
-        .to_ascii_uppercase();
-    matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"))
-        .is_some_and(|number| {
-            matches!(
-                number,
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
-}
+pub use crate::files::check_component;
 
 pub fn mode(meta: &Metadata, portable_link: bool) -> u16 {
     if portable_link && meta.is_file() {

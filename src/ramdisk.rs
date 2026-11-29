@@ -69,29 +69,7 @@ pub fn run(args: Args) -> Result<()> {
             directory,
             portable,
             metadata,
-        } => {
-            let mount_point = metadata.mount_point()?;
-            let (mut input, format) = decoded(&archive)?;
-            files::directory(&directory, |directory| {
-                let root = directory.join("root");
-                fs::create_dir(&root)?;
-                let mut layout = Layout::for_unpack(portable);
-                let entries = scan(&mut input, Some(&root), &mut layout)?;
-                let entries = export_metadata(directory, &mount_point, entries)?;
-                let mut metadata = File::create_new(directory.join("metadata.json"))?;
-                serde_json::to_writer_pretty(
-                    &mut metadata,
-                    &Manifest {
-                        format,
-                        entries,
-                        mount_point: Some(mount_point),
-                        layout,
-                    },
-                )?;
-                metadata.write_all(b"\n")?;
-                Ok(())
-            })
-        }
+        } => unpack(&archive, &directory, portable, metadata.mount_point()?),
         Command::Pack {
             directory,
             archive,
@@ -100,6 +78,29 @@ pub fn run(args: Args) -> Result<()> {
             metadata,
         } => pack(&directory, &archive, tree, format, Policy::load(&metadata)?),
     }
+}
+
+pub fn unpack(archive: &Path, directory: &Path, portable: bool, mount_point: String) -> Result<()> {
+    let (mut input, format) = decoded(archive)?;
+    files::directory(directory, |directory| {
+        let root = directory.join("root");
+        fs::create_dir(&root)?;
+        let mut layout = Layout::for_unpack(portable);
+        let entries = scan(&mut input, Some(&root), &mut layout)?;
+        let entries = export_metadata(directory, &mount_point, entries)?;
+        let mut metadata = File::create_new(directory.join("metadata.json"))?;
+        serde_json::to_writer_pretty(
+            &mut metadata,
+            &Manifest {
+                format,
+                entries,
+                mount_point: Some(mount_point),
+                layout,
+            },
+        )?;
+        metadata.write_all(b"\n")?;
+        Ok(())
+    })
 }
 
 #[derive(Serialize, Deserialize)]
