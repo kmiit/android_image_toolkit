@@ -139,14 +139,16 @@ impl Args {
             #[cfg(feature = "boot")]
             Kind::Boot => crate::boot::unpack(input, output)?,
             #[cfg(feature = "ext4")]
-            Kind::Ext4 => return crate::ext4::unpack(input, output, self.portable, "/".to_owned()),
+            Kind::Ext4 => {
+                return crate::fs::ext4::unpack(input, output, self.portable, "/".to_owned());
+            }
             #[cfg(feature = "erofs")]
             Kind::Erofs => {
-                return crate::erofs::unpack(input, output, self.portable, "/".to_owned());
+                return crate::fs::erofs::unpack(input, output, self.portable, "/".to_owned());
             }
             #[cfg(feature = "ramdisk")]
             Kind::Ramdisk => {
-                return crate::ramdisk::unpack(input, output, self.portable, "/".to_owned());
+                return crate::fs::ramdisk::unpack(input, output, self.portable, "/".to_owned());
             }
             #[cfg(any(feature = "dtb", feature = "dtbo"))]
             Kind::DeviceTree => return crate::dtb::dump(input, output),

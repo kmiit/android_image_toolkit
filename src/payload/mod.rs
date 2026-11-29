@@ -10,6 +10,8 @@ use unpayload::{ExtractOptions, LocalFile, Payload};
 use crate::files;
 
 #[cfg(feature = "payload-pack")]
+mod ota;
+#[cfg(feature = "payload-pack")]
 mod pack;
 
 #[derive(clap::Args)]

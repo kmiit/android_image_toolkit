@@ -8,8 +8,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    files,
+use crate::files;
+
+use super::{
     metadata_policy::{self, Permissions, Policy, StoredEntry},
     workspace_host::{self, Layout},
 };

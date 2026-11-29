@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use dtoolkit::{Node, fdt::Fdt};
 
-use crate::{avb_footer, files};
+use crate::{avb::FooterHeader, files};
 
 #[cfg(not(windows))]
 const DTC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ait-dtc"));
@@ -53,7 +53,7 @@ fn blobs(mut bytes: &[u8]) -> Result<Vec<Blob<'_>>> {
 
 fn read_image(mut input: File) -> Result<Vec<u8>> {
     let len = input.metadata()?.len();
-    let footer = avb_footer::Header::read(&mut input, len)?;
+    let footer = FooterHeader::read(&mut input, len)?;
     let size = footer.map_or(len, |footer| footer.original_size());
     input.rewind()?;
     let mut bytes = Vec::new();

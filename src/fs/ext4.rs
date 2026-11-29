@@ -17,12 +17,13 @@ use fs_ext4::{
     xattr,
 };
 
-use crate::{
-    files,
-    fs_workspace::{
+use crate::files;
+
+use super::{
+    metadata_policy::ExportOptions,
+    workspace::{
         self, BLOCK, CHAR, DIR, Entry, Image, LINK, PackMetadata, REG, Stat, Tree, Volume,
     },
-    metadata_policy::ExportOptions,
 };
 
 const ROOT_INODE: u32 = 2;
@@ -100,7 +101,7 @@ pub fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String
         uuid: sb.uuid,
         name: sb.volume_name.clone(),
     };
-    fs_workspace::unpack(&image, volume, workspace, portable, mount_point)
+    workspace::unpack(&image, volume, workspace, portable, mount_point)
 }
 
 impl Image for Filesystem {
@@ -124,7 +125,7 @@ impl Image for Filesystem {
                 mtime: inode.mtime,
                 mtime_nsec: inode.mtime_nsec,
                 device: device_numbers(&inode),
-                xattrs: fs_workspace::attrs(xattrs)?,
+                xattrs: workspace::attrs(xattrs)?,
             },
         })
     }
@@ -246,7 +247,7 @@ fn populate(image: &Filesystem, tree: &Tree) -> Result<()> {
         if path == "lost+found" && keep_lost_found {
             continue;
         }
-        let (parent, name) = fs_workspace::split_path(path);
+        let (parent, name) = workspace::split_path(path);
         let parent = inode_by_path[parent];
         let name = name.as_bytes();
         let mode = node.entry.mode;

@@ -16,8 +16,7 @@ use unpayload::metadata::{
 
 use crate::files;
 
-#[path = "ota.rs"]
-mod ota;
+use super::ota;
 
 const BLOCK: usize = 4096;
 const CHUNK: usize = 2 * 1024 * 1024;

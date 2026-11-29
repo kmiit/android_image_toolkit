@@ -1,9 +1,7 @@
 use clap::Parser;
 
-#[cfg(any(feature = "avb", feature = "boot"))]
-mod avb;
 #[cfg(any(feature = "avb", feature = "boot", feature = "dtb"))]
-mod avb_footer;
+mod avb;
 #[cfg(feature = "boot")]
 mod boot;
 #[cfg(feature = "compression")]
@@ -12,10 +10,6 @@ mod compression;
 mod dtb;
 #[cfg(feature = "dump")]
 mod dump;
-#[cfg(feature = "erofs")]
-mod erofs;
-#[cfg(feature = "ext4")]
-mod ext4;
 #[cfg(any(
     feature = "avb",
     feature = "boot",
@@ -31,25 +25,18 @@ mod ext4;
     feature = "super"
 ))]
 mod files;
-#[cfg(any(feature = "ext4", feature = "erofs"))]
-mod fs_workspace;
+#[cfg(any(feature = "erofs", feature = "ext4", feature = "ramdisk"))]
+mod fs;
 #[cfg(any(feature = "avb", feature = "boot", feature = "dtbo"))]
 mod image;
-#[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
-mod metadata_policy;
 #[cfg(feature = "payload")]
 mod payload;
-#[cfg(feature = "ramdisk")]
-mod ramdisk;
 #[cfg(feature = "sdat")]
 mod sdat;
 #[cfg(feature = "sparse")]
 mod sparse;
 #[cfg(feature = "super")]
 mod super_image;
-
-#[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
-mod workspace_host;
 
 #[derive(Parser)]
 #[command(version, about = "Android image tools", arg_required_else_help = true)]
@@ -70,7 +57,7 @@ enum Tool {
     Boot(boot::Args),
     #[cfg(feature = "ramdisk")]
     /// Inspect, unpack, or pack Android ramdisk archives
-    Ramdisk(ramdisk::Args),
+    Ramdisk(fs::ramdisk::Args),
     #[cfg(feature = "compression")]
     /// Compress or decompress Android image payloads
     Compression(compression::Args),
@@ -95,10 +82,10 @@ enum Tool {
     Sdat(sdat::Args),
     #[cfg(feature = "erofs")]
     /// Unpack and pack EROFS filesystem images
-    Erofs(erofs::Args),
+    Erofs(fs::erofs::Args),
     #[cfg(feature = "ext4")]
     /// Unpack and pack ext4 filesystem images
-    Ext4(ext4::Args),
+    Ext4(fs::ext4::Args),
 }
 
 fn main() -> std::process::ExitCode {
@@ -128,7 +115,7 @@ fn run() -> anyhow::Result<()> {
         #[cfg(feature = "boot")]
         Tool::Boot(args) => boot::run(args),
         #[cfg(feature = "ramdisk")]
-        Tool::Ramdisk(args) => ramdisk::run(args),
+        Tool::Ramdisk(args) => fs::ramdisk::run(args),
         #[cfg(feature = "compression")]
         Tool::Compression(args) => compression::run(args),
         #[cfg(any(feature = "dtb", feature = "dtbo"))]
@@ -144,8 +131,8 @@ fn run() -> anyhow::Result<()> {
         #[cfg(feature = "sdat")]
         Tool::Sdat(args) => sdat::run(args),
         #[cfg(feature = "erofs")]
-        Tool::Erofs(args) => erofs::run(args),
+        Tool::Erofs(args) => fs::erofs::run(args),
         #[cfg(feature = "ext4")]
-        Tool::Ext4(args) => ext4::run(args),
+        Tool::Ext4(args) => fs::ext4::run(args),
     }
 }

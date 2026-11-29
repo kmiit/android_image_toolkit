@@ -14,12 +14,13 @@ use fs_erofs::{
     superblock::{EROFS_FEATURE_COMPAT_SB_CHKSUM, EROFS_SUPER_OFFSET, offsets},
 };
 
-use crate::{
-    files,
-    fs_workspace::{
+use crate::files;
+
+use super::{
+    metadata_policy::ExportOptions,
+    workspace::{
         self, BLOCK, CHAR, DIR, Entry, Image, LINK, PackMetadata, REG, Stat, Tree, Volume,
     },
-    metadata_policy::ExportOptions,
 };
 
 #[derive(clap::Args)]
@@ -86,7 +87,7 @@ pub fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String
         uuid: sb.uuid,
         name: sb.volume_name_str().to_owned(),
     };
-    fs_workspace::unpack(&image, volume, workspace, portable, mount_point)
+    workspace::unpack(&image, volume, workspace, portable, mount_point)
 }
 
 impl Image for Filesystem {
@@ -105,7 +106,7 @@ impl Image for Filesystem {
                 mtime: i64::try_from(inode.mtime)?,
                 mtime_nsec: inode.mtime_nsec,
                 device: inode.rdev(),
-                xattrs: fs_workspace::attrs(self.xattrs(&inode)?)?,
+                xattrs: workspace::attrs(self.xattrs(&inode)?)?,
             },
         })
     }
@@ -147,7 +148,7 @@ fn pack(workspace: &Path, path: &Path, lz4hc: bool, metadata: &PackMetadata) -> 
 
     let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for path in tree.nodes.keys().filter(|path| !path.is_empty()) {
-        let (parent, _) = fs_workspace::split_path(path);
+        let (parent, _) = workspace::split_path(path);
         children.entry(parent).or_default().push(path);
     }
     let root = make_node(&tree, &children, "")?;
@@ -200,7 +201,7 @@ fn make_node(
         DIR => {
             let mut entries = BTreeMap::new();
             for &child in children.get(path).into_iter().flatten() {
-                let (_, name) = fs_workspace::split_path(child);
+                let (_, name) = workspace::split_path(child);
                 entries.insert(name.to_owned(), make_node(tree, children, child)?);
             }
             Node::Dir {

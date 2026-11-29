@@ -7,19 +7,13 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::{
-    avb_footer::{self, FOOTER_SIZE, VBMETA_HEADER_SIZE, VBMETA_MAGIC},
-    image::{check_range, copy_at},
-};
+use crate::image::{check_range, copy_at};
 
-#[cfg(feature = "avb")]
-mod command;
-#[cfg(feature = "avb")]
-pub use command::{Args, run};
+use super::footer::{self, FOOTER_SIZE, VBMETA_HEADER_SIZE, VBMETA_MAGIC};
 
-const HASH_TAG: u64 = 2;
-const DESCRIPTOR_HEADER_SIZE: u64 = 16;
-const HASH_FIELDS_SIZE: usize = 116;
+pub(super) const HASH_TAG: u64 = 2;
+pub(super) const DESCRIPTOR_HEADER_SIZE: u64 = 16;
+pub(super) const HASH_FIELDS_SIZE: usize = 116;
 
 pub struct Footer {
     version_major: u32,
@@ -33,7 +27,7 @@ pub struct Footer {
 
 impl Footer {
     pub fn read(input: &mut File, len: u64) -> Result<Option<Self>> {
-        let Some(header) = avb_footer::Header::read(input, len)? else {
+        let Some(header) = footer::Header::read(input, len)? else {
             return Ok(None);
         };
         let (version_major, version_minor) = header.version();
@@ -80,7 +74,7 @@ impl Footer {
     }
 }
 
-struct Vbmeta {
+pub(super) struct Vbmeta {
     major: u32,
     minor: u32,
     algorithm: u32,
@@ -93,7 +87,7 @@ struct Vbmeta {
 }
 
 impl Vbmeta {
-    fn read(input: &mut File, offset: u64, len: u64) -> Result<Self> {
+    pub(super) fn read(input: &mut File, offset: u64, len: u64) -> Result<Self> {
         check_range(0, VBMETA_HEADER_SIZE as u64, len, "VBMeta header")?;
         let mut header = [0; VBMETA_HEADER_SIZE];
         read_at(input, offset, &mut header)?;
@@ -134,7 +128,7 @@ impl Vbmeta {
         })
     }
 
-    fn print(&self, input: &mut File) -> Result<()> {
+    pub(super) fn print(&self, input: &mut File) -> Result<()> {
         let name = match self.algorithm {
             0 => "NONE",
             1 => "SHA256_RSA2048",
