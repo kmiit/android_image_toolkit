@@ -108,6 +108,79 @@ fn dump_rejects_escaping_zip_entries_and_cleans_up() {
 }
 
 #[test]
+fn dump_lists_files_and_writes_sha256sums_in_path_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    zip(
+        &root.join("files.zip"),
+        &[("z", b"abc"), ("sub/a file", b"a")],
+    );
+    succeeds(root, &["dump", "files.zip", "out"]);
+    assert_eq!(
+        fs::read_to_string(root.join("out/all_files.txt")).unwrap(),
+        "sub/a file\nz\n"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("out/all_files.sha256")).unwrap(),
+        concat!(
+            "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  sub/a file\n",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  z\n",
+        ),
+    );
+}
+
+#[test]
+fn dump_preserves_existing_manifests_in_the_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir_all(root.join("input/.ait-manifests")).unwrap();
+    fs::write(root.join("input/all_files.txt"), b"original\n").unwrap();
+    fs::write(root.join("input/.ait-manifests/kept"), b"old data").unwrap();
+    succeeds(root, &["dump", "input", "out"]);
+    assert_eq!(
+        fs::read(root.join("out/all_files.txt")).unwrap(),
+        b"original\n"
+    );
+    let manifests = root.join("out/.ait-manifests.1");
+    assert_eq!(
+        fs::read_to_string(manifests.join("all_files.txt")).unwrap(),
+        ".ait-manifests/kept\nall_files.txt\n",
+    );
+    let sums = fs::read_to_string(manifests.join("all_files.sha256")).unwrap();
+    assert_eq!(sums.lines().count(), 2);
+    assert!(sums.ends_with("  all_files.txt\n"));
+}
+
+#[cfg(all(unix, feature = "ramdisk"))]
+#[test]
+fn dump_lists_native_symlinks_and_escapes_manifest_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("tree")).unwrap();
+    std::os::unix::fs::symlink("missing", root.join("tree/link")).unwrap();
+    fs::write(root.join("tree/odd\\name\nline\rstop"), b"a").unwrap();
+    succeeds(
+        root,
+        &[
+            "ramdisk",
+            "pack",
+            "tree",
+            "ramdisk.cpio",
+            "--tree",
+            "--format",
+            "raw",
+        ],
+    );
+    succeeds(root, &["dump", "ramdisk.cpio", "out"]);
+    let list = fs::read_to_string(root.join("out/all_files.txt")).unwrap();
+    assert!(list.contains("root/link\n"));
+    assert!(list.contains("\\root/odd\\\\name\\nline\\rstop\n"));
+    let sums = fs::read_to_string(root.join("out/all_files.sha256")).unwrap();
+    assert!(!sums.contains("root/link"));
+    assert!(sums.contains("\\ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  root/odd\\\\name\\nline\\rstop\n"));
+}
+
+#[test]
 fn dump_recursively_extracts_compressed_tar_with_links() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

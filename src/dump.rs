@@ -16,6 +16,7 @@ use crate::{
 };
 
 mod archive;
+mod manifest;
 
 const MAX_LAYERS: usize = 24;
 
@@ -83,14 +84,16 @@ impl Args {
                 !parent.canonicalize()?.starts_with(&source),
                 "dump output must be outside the input directory"
             );
-            return files::directory(&self.directory, |directory| {
+            files::directory(&self.directory, |directory| {
                 copy_tree(&source, directory)?;
                 self.scan(directory, 0, false)
-            });
+            })?;
+        } else {
+            let kind = identify(&self.input, true)?
+                .with_context(|| format!("unsupported firmware input {}", self.input.display()))?;
+            self.expand(&self.input, &self.directory, kind, 0)?;
         }
-        let kind = identify(&self.input, true)?
-            .with_context(|| format!("unsupported firmware input {}", self.input.display()))?;
-        self.expand(&self.input, &self.directory, kind, 0)
+        files::cleanup_directory_on_error(&self.directory, manifest::write(&self.directory))
     }
 
     fn expand(&self, input: &Path, output: &Path, kind: Kind, layer: usize) -> Result<()> {

@@ -102,6 +102,15 @@ ait dump extracted-firmware/ dump-out --portable
 
 `dump` 按文件内容识别 ZIP、TAR、gzip/LZ4/XZ、payload、super、Android sparse、ext4、EROFS、boot、ramdisk 和 DTB/DTBO，也会匹配目录中的 `*.transfer.list` 与 `*.new.dat[.br|.xz]`。它提取全部分区，保留原条目和生成的镜像，并在每个展开的嵌套文件旁建立 `<文件名>.dump/`。例如 OTA ZIP 里的 `payload.bin` 会展开到 `dump-out/payload.bin.dump/`，其中 `system.img` 的文件位于 `system.img.dump/root/`。
 
+boot 镜像的内核段保存在 `boot.img.dump/kernel`。内核模块保留在各分区或 ramdisk 的原路径下，例如 `vendor_dlkm.img.dump/root/lib/modules/`。独立 DTB 段和 DTBO 表展开为 `dtb.N`、`dtbo.N`，DTBO 条目保留镜像中的编码。附加在内核段里的 DTB 随原始 `kernel` 保存。
+
+完成后，`all_files.txt` 按路径排序列出普通文件和符号链接，`all_files.sha256` 记录普通文件的校验值。两份清单都使用相对于输出根目录的路径。路径中的反斜杠、换行和回车按 GNU 校验清单格式转义。若输入已有同名文件，新清单会写入 `.ait-manifests/` 或带编号的子目录。
+
+```sh
+cd dump-out
+sha256sum -c all_files.sha256
+```
+
 `dump` 使用当前构建中已启用的镜像后端。目录或归档中的普通文件、APK/APEX 和未知格式会原样保留。ZIP/TAR 及目录输入中的符号链接会写成包含目标路径的文件。`.tar.md5` 按 TAR 读取。拆分的 super 和厂商专有封装需要先转换成受支持的输入格式。
 
 ## 修改 boot 或 init_boot 镜像里的 ramdisk
