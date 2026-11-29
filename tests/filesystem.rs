@@ -66,10 +66,11 @@ fn round_trip(tool: &str, pack_args: &[&str]) {
             .unwrap()
     };
     let pack = [&["pack", "work", "built.img"], pack_args].concat();
-    for args in [
-        pack.as_slice(),
-        &["unpack", "built.img", "result", "--mount-point", "/vendor"],
-    ] {
+    let mut unpack = vec!["unpack", "built.img", "result", "--mount-point", "/vendor"];
+    if tool == "erofs" {
+        unpack.extend(["--threads", "2"]);
+    }
+    for args in [pack.as_slice(), unpack.as_slice()] {
         let output = run(args);
         assert!(
             output.status.success(),
@@ -115,6 +116,11 @@ fn round_trip(tool: &str, pack_args: &[&str]) {
         assert_ne!(compat & 0x8, 0, "ext4 did not advertise the xattr feature");
     }
     assert_eq!(fs::read(path.join("result/root/hard")).unwrap(), data);
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(
+        fs::metadata(path.join("result/root/app")).unwrap().ino(),
+        fs::metadata(path.join("result/root/hard")).unwrap().ino()
+    );
     assert_eq!(result["volume"]["name"], manifest["volume"]["name"]);
 
     fs::write(

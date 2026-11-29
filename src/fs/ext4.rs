@@ -101,7 +101,9 @@ pub fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String
         uuid: sb.uuid,
         name: sb.volume_name.clone(),
     };
-    workspace::unpack(&image, volume, workspace, portable, mount_point)
+    workspace::unpack(&image, volume, workspace, portable, mount_point, |jobs| {
+        workspace::write_files(&image, jobs)
+    })
 }
 
 impl Image for Filesystem {

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(any(feature = "payload", feature = "super"))]
+#[cfg(any(feature = "payload", feature = "super", feature = "erofs"))]
 use std::num::NonZeroUsize;
 
 use anyhow::{Context, Result, ensure};
@@ -34,8 +34,8 @@ pub struct Args {
     /// Super metadata slot
     #[arg(long, default_value_t = 0)]
     slot: u32,
-    #[cfg(any(feature = "payload", feature = "super"))]
-    /// Maximum workers for partition extraction
+    #[cfg(any(feature = "payload", feature = "super", feature = "erofs"))]
+    /// Maximum workers for partition and EROFS extraction
     #[arg(long)]
     threads: Option<NonZeroUsize>,
     #[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
@@ -144,7 +144,13 @@ impl Args {
             }
             #[cfg(feature = "erofs")]
             Kind::Erofs => {
-                return crate::fs::erofs::unpack(input, output, self.portable, "/".to_owned());
+                return crate::fs::erofs::unpack(
+                    input,
+                    output,
+                    self.portable,
+                    "/".to_owned(),
+                    self.threads,
+                );
             }
             #[cfg(feature = "ramdisk")]
             Kind::Ramdisk => {

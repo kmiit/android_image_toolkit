@@ -2,8 +2,10 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::{Read, Seek, SeekFrom, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
+    thread,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -13,13 +15,15 @@ use fs_erofs::{
     mkfs::{self, BuildOptions, Compression, Content, Node, NodeMeta, XattrSpec},
     superblock::{EROFS_FEATURE_COMPAT_SB_CHKSUM, EROFS_SUPER_OFFSET, offsets},
 };
+use rayon::prelude::*;
 
 use crate::files;
 
 use super::{
     metadata_policy::ExportOptions,
     workspace::{
-        self, BLOCK, CHAR, DIR, Entry, Image, LINK, PackMetadata, REG, Stat, Tree, Volume,
+        self, BLOCK, CHAR, DIR, Entry, FILE_BUFFER_SIZE, FileJob, Image, LINK, PackMetadata, REG,
+        Stat, Tree, Volume,
     },
 };
 
@@ -38,6 +42,9 @@ enum Command {
         /// Use files for symlink targets and record hardlink groups in metadata
         #[arg(long)]
         portable: bool,
+        /// Limit the number of workers extracting files
+        #[arg(long)]
+        threads: Option<NonZeroUsize>,
         #[command(flatten)]
         metadata: ExportOptions,
     },
@@ -59,8 +66,15 @@ pub fn run(args: Args) -> Result<()> {
             image,
             workspace,
             portable,
+            threads,
             metadata,
-        } => unpack(&image, &workspace, portable, metadata.mount_point()?),
+        } => unpack(
+            &image,
+            &workspace,
+            portable,
+            metadata.mount_point()?,
+            threads,
+        ),
         Command::Pack {
             workspace,
             image,
@@ -71,15 +85,26 @@ pub fn run(args: Args) -> Result<()> {
 }
 
 fn open(path: &Path) -> Result<Filesystem> {
+    Filesystem::open(open_device(path)?).context("open EROFS image")
+}
+
+fn open_device(path: &Path) -> Result<Arc<FileDevice>> {
     ensure!(
         path.metadata()?.is_file(),
         "EROFS input must be a regular raw image file"
     );
-    Filesystem::open(Arc::new(FileDevice::open(path)?)).context("open EROFS image")
+    Ok(Arc::new(FileDevice::open(path)?))
 }
 
-pub fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String) -> Result<()> {
-    let image = open(path)?;
+pub fn unpack(
+    path: &Path,
+    workspace: &Path,
+    portable: bool,
+    mount_point: String,
+    threads: Option<NonZeroUsize>,
+) -> Result<()> {
+    let device = open_device(path)?;
+    let image = Filesystem::open(device.clone()).context("open EROFS image")?;
     let sb = image.superblock();
     let volume = Volume {
         block_size: sb.block_size(),
@@ -87,7 +112,41 @@ pub fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String
         uuid: sb.uuid,
         name: sb.volume_name_str().to_owned(),
     };
-    workspace::unpack(&image, volume, workspace, portable, mount_point)
+    let workers = threads.map_or_else(
+        || thread::available_parallelism().map_or(1, |count| count.get().min(8)),
+        NonZeroUsize::get,
+    );
+    workspace::unpack(&image, volume, workspace, portable, mount_point, |jobs| {
+        let workers = workers.min(jobs.len());
+        if workers <= 1 {
+            workspace::write_files(&image, jobs)
+        } else {
+            write_parallel(&device, jobs, workers)
+        }
+    })
+}
+
+fn write_parallel(device: &Arc<FileDevice>, jobs: &[FileJob], workers: usize) -> Result<()> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .context("create EROFS extraction workers")?;
+    pool.install(|| {
+        jobs.par_iter().try_for_each_init(
+            || {
+                // Keep the metadata and decompressed-cluster caches local to each reader.
+                let reader = Filesystem::open_with_cache(device.clone(), 128)
+                    .map(|image| image.with_pcluster_cache_capacity(4));
+                (reader, vec![0; FILE_BUFFER_SIZE])
+            },
+            |(reader, buffer), job| {
+                let image = reader
+                    .as_ref()
+                    .map_err(|error| anyhow::anyhow!("open EROFS worker: {error}"))?;
+                job.write(image, buffer)
+            },
+        )
+    })
 }
 
 impl Image for Filesystem {

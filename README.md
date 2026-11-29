@@ -245,6 +245,8 @@ ait ext4 unpack vendor.img vendor-work --mount-point /vendor
 ait ext4 pack vendor-work vendor-new.img
 ```
 
+`erofs unpack` 默认按文件并行提取，工作线程数取可用 CPU 数量，上限为 8。可用 `--threads N` 调整并发，`dump --threads N` 也会传递给 EROFS 后端。
+
 `fs_config` 保存每个路径的 UID、GID、权限和可转换的 Linux capabilities。`file_contexts` 保存 SELinux 标签，并用节点类型和转义后的路径匹配。重新打包时会自动读取这两个文件，编辑规则即可修改已有条目的权限和标签。`unpack --mount-point` 指定输出规则里的路径前缀，默认为 `/`，打包时沿用工作区记录的前缀。
 
 `metadata.json` 保存卷信息、文件类型、时间戳、设备号、硬链接和剩余的扩展属性，也保留原始 SELinux 标签的末尾 NUL 状态。路径含空白、`#` 或以 `*` 结尾时，因 `fs_config` 无法无歧义地表示该路径，权限和所有者继续保存在 `metadata.json`。打包会回读镜像核对 SELinux 标签的原始字节。旧版仅含 `metadata.json` 的工作区可直接打包。

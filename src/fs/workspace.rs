@@ -26,6 +26,7 @@ pub const SOCKET: u16 = 0o140000;
 const MASK: u16 = 0o170000;
 const SELINUX: &str = "security.selinux";
 const CAPABILITY: &str = "security.capability";
+pub(super) const FILE_BUFFER_SIZE: usize = 128 * 1024;
 
 #[derive(clap::Args)]
 pub struct PackMetadata {
@@ -136,12 +137,13 @@ pub trait Image {
     fn symlink(&self, inode: u64) -> Result<Vec<u8>>;
 }
 
-pub fn unpack(
+pub(super) fn unpack(
     image: &impl Image,
     volume: Volume,
     workspace: &Path,
     portable: bool,
     mount_point: String,
+    extract_files: impl FnOnce(&[FileJob]) -> Result<()>,
 ) -> Result<()> {
     files::directory(workspace, |workspace| {
         let root = workspace.join("root");
@@ -151,10 +153,15 @@ pub fn unpack(
             root: &root,
             files: HashMap::new(),
             directories: HashSet::new(),
-            buffer: vec![0; 128 * 1024],
+            jobs: Vec::new(),
+            hardlinks: Vec::new(),
             layout: Layout::for_unpack(portable),
         };
         state.visit(image, image.root(), "", &mut entries)?;
+        extract_files(&state.jobs)?;
+        for (first, alias) in &state.hardlinks {
+            state.layout.make_hardlink(&root, first, alias)?;
+        }
         let entries = export_metadata(workspace, &mount_point, entries)?;
         let output = File::create_new(workspace.join("metadata.json"))?;
         let mut output = BufWriter::new(output);
@@ -250,7 +257,8 @@ struct Extractor<'a> {
     root: &'a Path,
     files: HashMap<u64, PathBuf>,
     directories: HashSet<u64>,
-    buffer: Vec<u8>,
+    jobs: Vec<FileJob>,
+    hardlinks: Vec<(PathBuf, PathBuf)>,
     layout: Layout,
 }
 
@@ -266,6 +274,7 @@ impl Extractor<'_> {
             .stat(inode)
             .with_context(|| format!("read image entry {name:?}"))?;
         let kind = entry.kind();
+        let mode = entry.mode;
         ensure!(
             !name.is_empty() || kind == DIR,
             "image root is not a directory"
@@ -293,29 +302,63 @@ impl Extractor<'_> {
             }
             REG | LINK => {
                 if let Some(first) = self.files.get(&inode) {
-                    self.layout.make_hardlink(self.root, first, &path)?;
-                } else if kind == LINK {
+                    self.hardlinks.push((first.clone(), path));
+                    return Ok(());
+                }
+                if kind == LINK {
                     workspace_host::make_link(&path, &image.symlink(inode)?, self.layout.portable)?;
                 } else {
-                    let mut out = File::create_new(&path)?;
-                    let mut offset = 0;
-                    while offset < size {
-                        let count = (size - offset).min(self.buffer.len() as u64) as usize;
-                        let bytes = &mut self.buffer[..count];
-                        image.read(inode, offset, bytes)?;
-                        out.write_all(bytes)?;
-                        offset += count as u64;
-                    }
-                    #[cfg(unix)]
-                    if !self.layout.portable && entries[name].mode & 0o111 != 0 {
-                        use std::os::unix::fs::PermissionsExt;
-                        out.set_permissions(fs::Permissions::from_mode(0o700))?;
-                    }
+                    self.jobs.push(FileJob {
+                        inode,
+                        size,
+                        path: path.clone(),
+                        #[cfg(unix)]
+                        executable: !self.layout.portable && mode & 0o111 != 0,
+                    });
                 }
-                self.files.entry(inode).or_insert(path);
+                self.files.insert(inode, path);
             }
             BLOCK | CHAR | FIFO | SOCKET => {}
-            _ => anyhow::bail!("unsupported mode {:o} for {name:?}", entries[name].mode),
+            _ => anyhow::bail!("unsupported mode {mode:o} for {name:?}"),
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn write_files(image: &impl Image, jobs: &[FileJob]) -> Result<()> {
+    let mut buffer = vec![0; FILE_BUFFER_SIZE];
+    jobs.iter()
+        .try_for_each(|job| job.write(image, &mut buffer))
+}
+
+pub(super) struct FileJob {
+    inode: u64,
+    size: u64,
+    path: PathBuf,
+    #[cfg(unix)]
+    executable: bool,
+}
+
+impl FileJob {
+    pub(super) fn write(&self, image: &impl Image, buffer: &mut [u8]) -> Result<()> {
+        self.write_content(image, buffer)
+            .with_context(|| format!("extract {}", self.path.display()))
+    }
+
+    fn write_content(&self, image: &impl Image, buffer: &mut [u8]) -> Result<()> {
+        let mut out = File::create_new(&self.path)?;
+        let mut offset = 0;
+        while offset < self.size {
+            let count = (self.size - offset).min(buffer.len() as u64) as usize;
+            let bytes = &mut buffer[..count];
+            image.read(self.inode, offset, bytes)?;
+            out.write_all(bytes)?;
+            offset += count as u64;
+        }
+        #[cfg(unix)]
+        if self.executable {
+            use std::os::unix::fs::PermissionsExt;
+            out.set_permissions(fs::Permissions::from_mode(0o700))?;
         }
         Ok(())
     }
