@@ -45,6 +45,8 @@ mod image;
 #[cfg(feature = "payload")]
 /// Extract and build Android OTA payloads.
 pub mod payload;
+#[cfg(feature = "avb")]
+mod signing;
 #[cfg(feature = "sdat")]
 pub use block::sdat;
 #[cfg(feature = "sparse")]

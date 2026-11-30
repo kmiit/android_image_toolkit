@@ -13,8 +13,17 @@ use super::{
     verity::{DigestState, Layout},
 };
 
-pub(super) fn verify(image: &Path, key: Option<&Path>, partitions: Option<&Path>) -> Result<()> {
-    let expected = key.map(expected_key).transpose()?;
+pub(super) fn verify(
+    image: &Path,
+    key: Option<&Path>,
+    test_key: bool,
+    partitions: Option<&Path>,
+) -> Result<()> {
+    let expected = if test_key {
+        Some(super::auth::test_public_key()?)
+    } else {
+        key.map(expected_key).transpose()?
+    };
     let directory = partitions.unwrap_or_else(|| image.parent().unwrap_or(Path::new(".")));
     verify_image(
         image,

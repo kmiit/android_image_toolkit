@@ -6,12 +6,16 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::{files, image::copy_at};
+use crate::{
+    files,
+    image::copy_at,
+    signing::{AVB_TEST_KEY, KeyArgs},
+};
 
 use super::{
     Footer,
     footer::VBMETA_MAGIC,
-    generate::{add_hash_footer, add_hashtree_footer, make_vbmeta_image},
+    generate::{FooterOptions, make_vbmeta_image, write_hash_footer, write_hashtree_footer},
     vbmeta::Vbmeta,
 };
 
@@ -29,6 +33,9 @@ pub enum Command {
         /// Expected RSA PEM or AVB public key
         #[arg(long)]
         key: Option<PathBuf>,
+        /// Verify with the built-in AOSP AVB test public key
+        #[arg(long, conflicts_with = "key")]
+        test_key: bool,
         /// Directory containing the referenced partition images
         #[arg(long)]
         partition_dir: Option<PathBuf>,
@@ -37,12 +44,12 @@ pub enum Command {
     Sign {
         image: PathBuf,
         output: PathBuf,
-        #[arg(long)]
-        key: PathBuf,
+        #[command(flatten)]
+        signing: KeyArgs,
         #[arg(long, value_enum, default_value = "sha256")]
         hash_algorithm: Algorithm,
     },
-    /// Append a hash footer with unsigned VBMeta to a new image
+    /// Append a hash footer to a new image, optionally signing the VBMeta
     AddHashFooter {
         image: PathBuf,
         output: PathBuf,
@@ -57,8 +64,10 @@ pub enum Command {
         /// Salt as hexadecimal bytes. Defaults to a random salt.
         #[arg(long)]
         salt: Option<String>,
+        #[command(flatten)]
+        signing: KeyArgs,
     },
-    /// Append a dm-verity tree and unsigned AVB metadata
+    /// Append a dm-verity tree and optionally signed AVB metadata
     AddHashtreeFooter {
         image: PathBuf,
         output: PathBuf,
@@ -75,6 +84,8 @@ pub enum Command {
         /// Size of the dm-verity data and hash blocks
         #[arg(long, default_value_t = 4096)]
         block_size: u32,
+        #[command(flatten)]
+        signing: KeyArgs,
     },
     /// Compose unsigned standalone VBMeta from descriptors in existing images
     MakeVbmetaImage {
@@ -140,14 +151,20 @@ pub fn run(command: Command) -> Result<()> {
         Command::Verify {
             image,
             key,
+            test_key,
             partition_dir,
-        } => super::verify::verify(&image, key.as_deref(), partition_dir.as_deref()),
+        } => super::verify::verify(&image, key.as_deref(), test_key, partition_dir.as_deref()),
         Command::Sign {
             image,
             output,
-            key,
+            signing,
             hash_algorithm,
-        } => super::auth::sign(&image, &output, &key, hash_algorithm),
+        } => {
+            let key = signing
+                .load(AVB_TEST_KEY)?
+                .context("provide --key or --test-key")?;
+            super::auth::sign(&image, &output, &key, hash_algorithm)
+        }
         Command::AddHashFooter {
             image,
             output,
@@ -155,13 +172,17 @@ pub fn run(command: Command) -> Result<()> {
             partition_size,
             hash_algorithm,
             salt,
-        } => add_hash_footer(
+            signing,
+        } => write_hash_footer(
             &image,
             &output,
-            &partition_name,
-            partition_size,
-            hash_algorithm,
-            salt.as_deref(),
+            FooterOptions {
+                partition: &partition_name,
+                partition_size,
+                algorithm: hash_algorithm,
+                salt: salt.as_deref(),
+                key: signing.load(AVB_TEST_KEY)?.as_ref(),
+            },
         ),
         Command::AddHashtreeFooter {
             image,
@@ -171,13 +192,17 @@ pub fn run(command: Command) -> Result<()> {
             hash_algorithm,
             salt,
             block_size,
-        } => add_hashtree_footer(
+            signing,
+        } => write_hashtree_footer(
             &image,
             &output,
-            &partition_name,
-            partition_size,
-            hash_algorithm,
-            salt.as_deref(),
+            FooterOptions {
+                partition: &partition_name,
+                partition_size,
+                algorithm: hash_algorithm,
+                salt: salt.as_deref(),
+                key: signing.load(AVB_TEST_KEY)?.as_ref(),
+            },
             block_size,
         ),
         Command::MakeVbmetaImage {

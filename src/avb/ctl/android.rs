@@ -8,8 +8,10 @@ use std::{
 use std::{fs::OpenOptions, os::unix::fs::FileTypeExt, process::Command};
 
 use anyhow::{Context, Result, bail, ensure};
+use rsa::PrivateKey;
 
 use super::{Change, Image, Outcome, Status};
+use crate::avb::Algorithm;
 use crate::avb::vbmeta::read_at;
 
 #[derive(Clone, Copy, Default, clap::ValueEnum)]
@@ -72,6 +74,7 @@ pub(super) fn control(
     partition: Partition,
     slot: Slot,
     change: Option<Change>,
+    key: Option<&PrivateKey>,
     force: bool,
 ) -> Result<(PathBuf, Outcome)> {
     let suffix = slot.suffix(property)?;
@@ -90,7 +93,7 @@ pub(super) fn control(
         "{} is not a block device",
         path.display()
     );
-    let outcome = edit_partition(file, change, || {
+    let outcome = edit_partition(file, change, key, || {
         if !force {
             require_unlocked(property)?;
         }
@@ -132,6 +135,7 @@ fn partition_path(directories: &[&Path], partition: Partition, suffix: &str) -> 
 fn edit_partition(
     mut file: File,
     change: Option<Change>,
+    key: Option<&PrivateKey>,
     authorize_write: impl FnOnce() -> Result<()>,
 ) -> Result<Outcome> {
     if change.is_some() {
@@ -141,22 +145,52 @@ fn edit_partition(
     let mut image = Image::from_partition(file, len)?;
     let mut status = Status::read(&image);
     let flags = change.map_or(status.flags, |change| change.apply(status.flags));
+    if let Some(key) = key {
+        let blob = image.sign_blob(key, Algorithm::Sha256, flags)?;
+        let changed = blob != image.blob();
+        if changed {
+            authorize_write()?;
+            ensure!(
+                blob.len() as u64 <= len,
+                "signed VBMeta exceeds the partition size"
+            );
+            let end = image.blob().len();
+            if blob.len() > end {
+                let mut padding = vec![0; blob.len() - end];
+                read_at(&mut image.file, end as u64, &mut padding)?;
+                ensure!(
+                    padding.iter().all(|&byte| byte == 0),
+                    "signed VBMeta overlaps partition data"
+                );
+            }
+            write_and_check(&mut image.file, 0, &blob)?;
+        }
+        return Ok(Outcome {
+            status: Status {
+                flags,
+                signed: true,
+            },
+            changed,
+        });
+    }
     let changed = flags != status.flags;
     if changed {
         authorize_write()?;
         let offset = image.flags_offset();
-        image.file.seek(SeekFrom::Start(offset))?;
-        image.file.write_all(&flags.to_be_bytes())?;
-        image.file.sync_all()?;
-        let mut written = [0; 4];
-        read_at(&mut image.file, offset, &mut written)?;
-        ensure!(
-            written == flags.to_be_bytes(),
-            "VBMeta flags failed readback"
-        );
+        write_and_check(&mut image.file, offset, &flags.to_be_bytes())?;
         status.flags = flags;
     }
     Ok(Outcome { status, changed })
+}
+
+fn write_and_check(file: &mut File, offset: u64, bytes: &[u8]) -> Result<()> {
+    file.seek(SeekFrom::Start(offset))?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    let mut written = vec![0; bytes.len()];
+    read_at(file, offset, &mut written)?;
+    ensure!(written == bytes, "VBMeta update failed readback");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -213,10 +247,10 @@ mod tests {
             verification: Some(false),
         });
         let locked = || require_unlocked(|_| Ok("locked".to_owned()));
-        assert!(edit_partition(file.reopen()?, change, locked).is_err());
+        assert!(edit_partition(file.reopen()?, change, None, locked).is_err());
         assert_eq!(fs::read(file.path())?, expected);
 
-        let result = edit_partition(file.reopen()?, change, || {
+        let result = edit_partition(file.reopen()?, change, None, || {
             require_unlocked(|_| Ok("unlocked".to_owned()))
         })?;
         assert!(result.changed);
@@ -224,11 +258,39 @@ mod tests {
         assert!(!result.status.verification_enabled());
         put32(&mut expected, FLAGS_OFFSET, 0x82);
         assert_eq!(fs::read(file.path())?, expected);
-        assert!(!edit_partition(file.reopen()?, change, locked)?.changed);
+        assert!(!edit_partition(file.reopen()?, change, None, locked)?.changed);
         assert_eq!(
-            edit_partition(file.reopen()?, None, locked)?.status,
+            edit_partition(file.reopen()?, None, None, locked)?.status,
             result.status
         );
+        Ok(())
+    }
+
+    #[test]
+    fn signs_a_partition_in_its_existing_space() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let mut original = vec![0; 4096];
+        original[..4].copy_from_slice(b"AVB0");
+        put32(&mut original, 4, 1);
+        original[256] = 7;
+        fs::write(file.path(), &original)?;
+        let key = crate::signing::read_private(crate::signing::AVB_TEST_KEY)?;
+        let change = Some(Change {
+            verity: Some(false),
+            verification: None,
+        });
+        assert!(edit_partition(file.reopen()?, change, Some(&key), || Ok(())).is_err());
+        assert_eq!(fs::read(file.path())?, original);
+
+        original[256] = 0;
+        original[4095] = 42;
+        fs::write(file.path(), &original)?;
+        let outcome = edit_partition(file.reopen()?, change, Some(&key), || Ok(()))?;
+        assert!(outcome.changed && outcome.status.signed);
+        let image = Image::open(file.path())?;
+        image.verify_signature(Some(&crate::avb::auth::test_public_key()?))?;
+        assert_eq!(image.flags(), 1);
+        assert_eq!(fs::read(file.path())?[4095], 42);
         Ok(())
     }
 }

@@ -109,6 +109,61 @@ fn avbctl_edits_both_flags_in_vbmeta_files_and_preserves_other_bytes() {
 }
 
 #[test]
+fn built_in_avb_key_signs_hash_and_hashtree_images_and_flag_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("raw.img"), [0x5b; 8192]).unwrap();
+    for (command, name) in [
+        ("add-hash-footer", "boot"),
+        ("add-hashtree-footer", "system"),
+    ] {
+        let image = format!("{name}.img");
+        succeeds(
+            dir,
+            &[
+                "avb",
+                command,
+                "raw.img",
+                &image,
+                "--partition-name",
+                name,
+                "--test-key",
+                "--salt",
+                "01",
+            ],
+        );
+        assert!(succeeds(dir, &["avb", "info", &image]).contains("SHA256_RSA4096"));
+        succeeds(dir, &["avb", "verify", &image, "--test-key"]);
+    }
+    succeeds(
+        dir,
+        &[
+            "avb",
+            "make-vbmeta-image",
+            "vbmeta.img",
+            "-i",
+            "boot.img",
+            "-i",
+            "system.img",
+        ],
+    );
+    succeeds(
+        dir,
+        &[
+            "avbctl",
+            "disable-verity",
+            "--image",
+            "vbmeta.img",
+            "--output",
+            "edited.img",
+            "--test-key",
+        ],
+    );
+    assert!(succeeds(dir, &["avb", "info", "edited.img"]).contains("VBMeta flags: 0x1"));
+    succeeds(dir, &["avb", "verify", "edited.img", "--test-key"]);
+}
+
+#[test]
 fn add_hash_footer_round_trips_unaligned_payload_and_checks_ranges() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

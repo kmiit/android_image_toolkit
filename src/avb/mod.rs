@@ -16,6 +16,8 @@ mod verify;
 mod verity;
 
 #[cfg(feature = "avb")]
+pub use crate::signing::KeyArgs;
+#[cfg(feature = "avb")]
 pub use command::{Algorithm, Command, run};
 #[cfg(feature = "dtb")]
 pub use footer::Header as FooterHeader;

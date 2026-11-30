@@ -158,6 +158,13 @@ ait avb verify boot-signed.img --key public.pem
 
 `avb sign` 用 RSA 2048、4096 或 8192 位私钥为现有 VBMeta 签名，沿用其中的分区描述符。`avb verify` 校验签名、分区 hash、dm-verity 树和链式 VBMeta，可用 `--partition-dir` 指定引用镜像的位置。Hashtree 校验涵盖数据与树，FEC 校验范围为描述符中的文件边界。
 
+`avb sign`、`avb add-hash-footer` 和 `avb add-hashtree-footer` 可显式使用 `--test-key`，选择 AOSP 默认的 RSA-4096 AVB 开发密钥。用 `--key FILE` 指定自己的密钥，用 `avb verify --test-key` 校验测试签名。Boot、vendor_boot、init_boot 和 recovery 的 raw 分区镜像可生成 hash footer，system、vendor 等文件系统的 raw 分区镜像可生成 Hashtree footer。 [AOSP AVB 测试密钥](https://android.googlesource.com/platform/external/avb/+/refs/heads/main/test/data/testkey_rsa4096.pem)
+
+```sh
+ait avb add-hash-footer boot.img boot-signed.img --partition-name boot --test-key
+ait avb add-hashtree-footer system.img system-signed.img --partition-name system --test-key
+```
+
 ### 查询和修改 AVB 校验模式
 
 `avbctl` 可以读写 `vbmeta.img`、`vbmeta_system.img`、`vbmeta_vendor.img` 或带 AVB footer 的镜像中的 dm-verity 和 AVB verification 标志。离线修改写到新文件。
@@ -165,7 +172,7 @@ ait avb verify boot-signed.img --key public.pem
 ```sh
 ait avbctl status --image vbmeta.img
 ait avbctl set --image vbmeta.img --output vbmeta-edited.img \
-  --verity disabled --verification disabled
+  --verity disabled --verification disabled --test-key
 ait avbctl enable-verification --image vbmeta-edited.img --output vbmeta-verification.img
 ```
 
@@ -177,7 +184,7 @@ ait avbctl disable-verity --partition vbmeta --slot b
 ait avbctl enable-verity --partition vbmeta --slot b
 ```
 
-分区写入需要块设备权限。设备报告 bootloader 锁定时，写入需要显式指定 `--force`。写入后需通过所选槽位重新启动，命令本身不切槽或重启。标志位属于签名覆盖范围，离线编辑后可用设备信任的密钥运行 `avb sign`。AOSP libavb 要求链式子 VBMeta 的标志为零，整机校验模式应在顶层 `vbmeta` 设置。
+分区写入需要块设备权限。设备报告 bootloader 锁定时，写入需要显式指定 `--force`。写入后需通过所选槽位重新启动，命令本身不切槽或重启。编辑时可用 `--key FILE` 或 `--test-key` 同时重签。设备只信任其配置的签名密钥，AOSP 测试密钥仅用于开发。AOSP libavb 要求链式子 VBMeta 的标志为零，整机校验模式应在顶层 `vbmeta` 设置。
 
 ### 合并设备树 overlay
 

@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use rsa::PrivateKey;
 
 use crate::{files, image::copy_at};
 
@@ -22,6 +23,14 @@ use super::{
 };
 
 const IMAGE_BLOCK: u64 = 4096;
+
+pub(super) struct FooterOptions<'a> {
+    pub partition: &'a str,
+    pub partition_size: Option<u64>,
+    pub algorithm: Algorithm,
+    pub salt: Option<&'a str>,
+    pub key: Option<&'a PrivateKey>,
+}
 
 /// Compose unsigned standalone VBMeta using descriptors from partition images or existing VBMeta.
 pub fn make_vbmeta_image(
@@ -94,12 +103,30 @@ pub fn add_hash_footer(
     algorithm: Algorithm,
     salt: Option<&str>,
 ) -> Result<()> {
-    let mut input = FooterInput::open(image, partition, algorithm, salt)?;
+    write_hash_footer(
+        image,
+        output,
+        FooterOptions {
+            partition,
+            partition_size,
+            algorithm,
+            salt,
+            key: None,
+        },
+    )
+}
+
+pub(super) fn write_hash_footer(
+    image: &Path,
+    output: &Path,
+    options: FooterOptions<'_>,
+) -> Result<()> {
+    let mut input = FooterInput::open(image, options.partition, options.algorithm, options.salt)?;
     let vbmeta_at = input
         .original_size
         .checked_next_multiple_of(IMAGE_BLOCK)
         .context("AVB partition size overflow")?;
-    let partition_size = footer_capacity(vbmeta_at, partition_size)?;
+    let partition_size = footer_capacity(vbmeta_at, options.partition_size)?;
     let mut digest = input.digest()?;
     files::write(output, |output| {
         input.file.rewind()?;
@@ -121,6 +148,7 @@ pub fn add_hash_footer(
             input.original_size,
             vbmeta_at,
             partition_size,
+            options.key,
         )
     })
 }
@@ -135,7 +163,27 @@ pub fn add_hashtree_footer(
     salt: Option<&str>,
     block_size: u32,
 ) -> Result<()> {
-    let mut input = FooterInput::open(image, partition, algorithm, salt)?;
+    write_hashtree_footer(
+        image,
+        output,
+        FooterOptions {
+            partition,
+            partition_size,
+            algorithm,
+            salt,
+            key: None,
+        },
+        block_size,
+    )
+}
+
+pub(super) fn write_hashtree_footer(
+    image: &Path,
+    output: &Path,
+    options: FooterOptions<'_>,
+    block_size: u32,
+) -> Result<()> {
+    let mut input = FooterInput::open(image, options.partition, options.algorithm, options.salt)?;
     let block = u64::from(block_size);
     ensure!(
         (IMAGE_BLOCK..=65536).contains(&block) && block.is_power_of_two(),
@@ -154,7 +202,7 @@ pub fn add_hashtree_footer(
     let vbmeta_at = data_size
         .checked_add(layout.size)
         .context("dm-verity tree end overflow")?;
-    let partition_size = footer_capacity(vbmeta_at, partition_size)?;
+    let partition_size = footer_capacity(vbmeta_at, options.partition_size)?;
 
     files::write_named(output, |output| {
         copy_at(&mut input.file, output, 0, input.original_size)?;
@@ -202,6 +250,7 @@ pub fn add_hashtree_footer(
             input.original_size,
             vbmeta_at,
             partition_size,
+            options.key,
         )?;
         writer.flush()?;
         Ok(())
@@ -317,8 +366,12 @@ fn append_footer(
     original_size: u64,
     vbmeta_at: u64,
     partition_size: u64,
+    key: Option<&PrivateKey>,
 ) -> Result<()> {
-    let vbmeta = unsigned_vbmeta(descriptor)?;
+    let mut vbmeta = unsigned_vbmeta(descriptor)?;
+    if let Some(key) = key {
+        vbmeta = super::auth::sign_unsigned(&vbmeta, key, Algorithm::Sha256)?;
+    }
     output.seek(SeekFrom::Start(vbmeta_at))?;
     output.write_all(&vbmeta)?;
     let mut footer = [0; FOOTER_SIZE];

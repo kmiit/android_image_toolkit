@@ -4,10 +4,18 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use rsa::PrivateKey;
 
-use crate::{files, image::copy_at};
+use crate::{
+    files,
+    image::copy_at,
+    signing::{AVB_TEST_KEY, KeyArgs},
+};
 
-use super::auth::Image;
+use super::{
+    Algorithm,
+    auth::{Image, write_signed},
+};
 
 #[cfg(any(target_os = "android", test))]
 mod android;
@@ -71,7 +79,7 @@ pub fn status(input: &Path) -> Result<Status> {
 /// Write a new image with only the selected VBMeta flag bits changed.
 /// For signed inputs, the existing authentication data is copied as-is.
 pub fn set_mode(input: &Path, output: &Path, change: Change) -> Result<Status> {
-    Ok(edit_file(input, output, change)?.status)
+    Ok(edit_file(input, output, change, None)?.status)
 }
 
 struct Outcome {
@@ -79,17 +87,28 @@ struct Outcome {
     changed: bool,
 }
 
-fn edit_file(input: &Path, output: &Path, change: Change) -> Result<Outcome> {
+fn edit_file(
+    input: &Path,
+    output: &Path,
+    change: Change,
+    key: Option<&PrivateKey>,
+) -> Result<Outcome> {
     let mut image = Image::open(input)?;
     let mut status = Status::read(&image);
     let flags = change.apply(status.flags);
-    let at = image.flags_offset();
-    let after = at + 4;
-    files::write(output, |output| {
-        copy_at(&mut image.file, output, 0, at)?;
-        output.write_all(&flags.to_be_bytes())?;
-        copy_at(&mut image.file, output, after, image.len - after)
-    })?;
+    if let Some(key) = key {
+        let blob = image.sign_blob(key, Algorithm::Sha256, flags)?;
+        write_signed(&mut image, output, &blob)?;
+        status.signed = true;
+    } else {
+        let at = image.flags_offset();
+        let after = at + 4;
+        files::write(output, |output| {
+            copy_at(&mut image.file, output, 0, at)?;
+            output.write_all(&flags.to_be_bytes())?;
+            copy_at(&mut image.file, output, after, image.len - after)
+        })?;
+    }
     let changed = status.flags != flags;
     status.flags = flags;
     Ok(Outcome { status, changed })
@@ -105,6 +124,8 @@ pub struct Args {
     /// Write changed flags to a new image
     #[arg(long, global = true)]
     output: Option<PathBuf>,
+    #[command(flatten)]
+    signing: KeyArgs,
     /// Select a device partition (defaults to vbmeta)
     #[cfg(target_os = "android")]
     #[arg(long, global = true, value_enum)]
@@ -154,6 +175,11 @@ enum Mode {
 impl Args {
     pub fn run(&self) -> Result<()> {
         let change = self.command.change();
+        ensure!(
+            change.is_some() || !(self.signing.test_key || self.signing.key.is_some()),
+            "--key and --test-key require an edit command"
+        );
+        let key = self.signing.load(AVB_TEST_KEY)?;
         if let Some(input) = &self.image {
             #[cfg(target_os = "android")]
             ensure!(
@@ -165,9 +191,9 @@ impl Args {
                     .output
                     .as_deref()
                     .context("--image edits require --output")?;
-                let outcome = edit_file(input, output, change)?;
+                let outcome = edit_file(input, output, change, key.as_ref())?;
                 self.command.print(outcome.status);
-                if outcome.changed && outcome.status.signed {
+                if outcome.changed && outcome.status.signed && key.is_none() {
                     eprintln!(
                         "The flags are covered by the existing AVB signature. Use avb verify to check it or avb sign to re-sign the output."
                     );
@@ -190,6 +216,7 @@ impl Args {
                 self.partition.unwrap_or_default(),
                 self.slot.unwrap_or_default(),
                 change,
+                key.as_ref(),
                 self.force,
             )?;
             println!("Partition: {}", path.display());

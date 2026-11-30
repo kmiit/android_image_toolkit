@@ -4,16 +4,14 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use rsa::{
-    BoxedUint, PrivateKey, PublicKey,
-    pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey},
-    pkcs8::{DecodePrivateKey, DecodePublicKey},
+    BoxedUint, PrivateKey, PublicKey, pkcs1::DecodeRsaPublicKey, pkcs8::DecodePublicKey,
     traits::PublicKeyParts,
 };
 use sha2::{Digest, Sha256, Sha512};
 
-use crate::{files, image::copy_at};
+use crate::{files, image::copy_at, signing::read_private};
 
 use super::{
     command::Algorithm,
@@ -75,6 +73,24 @@ impl Image {
         self.footer.as_ref().map_or(0, |footer| footer.vbmeta().0) + FLAGS_OFFSET as u64
     }
 
+    pub fn sign_blob(&self, key: &PrivateKey, algorithm: Algorithm, flags: u32) -> Result<Vec<u8>> {
+        let key_metadata = field(self.auxiliary(), self.header(), 80);
+        let public_key = field(self.auxiliary(), self.header(), 64);
+        sign_blob(
+            self.header(),
+            self.descriptors(),
+            Some((public_key, key_metadata)),
+            key,
+            algorithm,
+            flags,
+        )
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub fn blob(&self) -> &[u8] {
+        &self.blob
+    }
+
     pub fn signed(&self) -> bool {
         be32(self.header(), 28) != 0
     }
@@ -133,11 +149,38 @@ impl Image {
 pub(super) fn sign(
     path: &Path,
     output: &Path,
-    key_path: &Path,
+    key: &PrivateKey,
     algorithm: Algorithm,
 ) -> Result<()> {
     let mut image = Image::open(path)?;
-    let private = read_private(&fs::read_to_string(key_path)?).context("read RSA private key")?;
+    let signed = image.sign_blob(key, algorithm, image.flags())?;
+    write_signed(&mut image, output, &signed)
+}
+
+pub(super) fn sign_unsigned(
+    blob: &[u8],
+    key: &PrivateKey,
+    algorithm: Algorithm,
+) -> Result<Vec<u8>> {
+    let (header, aux) = blob.split_at(VBMETA_HEADER_SIZE);
+    sign_blob(
+        header,
+        field(aux, header, 96),
+        None,
+        key,
+        algorithm,
+        be32(header, FLAGS_OFFSET),
+    )
+}
+
+fn sign_blob(
+    header: &[u8],
+    descriptors: &[u8],
+    previous_key_metadata: Option<(&[u8], &[u8])>,
+    private: &PrivateKey,
+    algorithm: Algorithm,
+    flags: u32,
+) -> Result<Vec<u8>> {
     let key = encode_key(&private.to_public_key())?;
     let key_version = match private.size() * 8 {
         2048 => 1,
@@ -150,15 +193,10 @@ pub(super) fn sign(
         Algorithm::Sha512 => key_version + 3,
     };
 
-    let header = image.header();
-    let original_aux = image.auxiliary();
-    let descriptors = image.descriptors();
     super::descriptor::parse(descriptors)?;
-    let key_metadata = if key == field(original_aux, header, 64) {
-        field(original_aux, header, 80)
-    } else {
-        &[]
-    };
+    let key_metadata = previous_key_metadata
+        .filter(|(old, _)| *old == key)
+        .map_or(&[][..], |(_, metadata)| metadata);
     let key_at = descriptors.len();
     let metadata_at = key_at + key.len();
     let mut auxiliary = Vec::new();
@@ -178,6 +216,7 @@ pub(super) fn sign(
     );
 
     let mut header = header.to_vec();
+    put32(&mut header, FLAGS_OFFSET, flags);
     put64(&mut header, 12, authentication_size as u64);
     put64(&mut header, 20, auxiliary.len() as u64);
     put32(&mut header, 28, id);
@@ -200,25 +239,39 @@ pub(super) fn sign(
     header.extend_from_slice(&signature);
     header.resize(VBMETA_HEADER_SIZE + authentication_size, 0);
     header.extend_from_slice(&auxiliary);
+    Ok(header)
+}
 
+pub(super) fn write_signed(image: &mut Image, output: &Path, blob: &[u8]) -> Result<()> {
     files::write(output, |output| {
         if let Some(footer) = &image.footer {
             let (offset, _) = footer.vbmeta();
             let footer_offset = image.len - FOOTER_SIZE as u64;
             ensure!(
-                header.len() as u64 <= footer_offset - offset,
+                blob.len() as u64 <= footer_offset - offset,
                 "signed VBMeta does not fit before the AVB footer"
             );
             copy_at(&mut image.file, output, 0, offset)?;
-            output.write_all(&header)?;
+            output.write_all(blob)?;
             let mut footer = [0; FOOTER_SIZE];
             read_at(&mut image.file, footer_offset, &mut footer)?;
-            put64(&mut footer, 28, header.len() as u64);
+            put64(&mut footer, 28, blob.len() as u64);
             output.seek(SeekFrom::Start(footer_offset))?;
             output.write_all(&footer)?;
         } else {
-            output.write_all(&header)?;
-            output.set_len(image.len.max(header.len() as u64))?;
+            output.write_all(blob)?;
+            let original_tail = image.blob.len().max(blob.len()) as u64;
+            if original_tail < image.len {
+                output.seek(SeekFrom::Start(original_tail))?;
+                copy_at(
+                    &mut image.file,
+                    output,
+                    original_tail,
+                    image.len - original_tail,
+                )?;
+            } else {
+                output.set_len(image.len.max(blob.len() as u64))?;
+            }
         }
         Ok(())
     })
@@ -236,13 +289,15 @@ pub(super) fn expected_key(path: &Path) -> Result<Vec<u8>> {
     }
     let public = PublicKey::from_public_key_pem(text)
         .or_else(|_| PublicKey::from_pkcs1_pem(text))
-        .or_else(|_| read_private(text).map(|private| private.to_public_key()))
-        .context("read RSA key")?;
-    encode_key(&public)
+        .ok();
+    if let Some(public) = public {
+        return encode_key(&public);
+    }
+    encode_key(&read_private(&key)?.to_public_key())
 }
 
-fn read_private(text: &str) -> Result<PrivateKey> {
-    Ok(PrivateKey::from_pkcs8_pem(text).or_else(|_| PrivateKey::from_pkcs1_pem(text))?)
+pub(super) fn test_public_key() -> Result<Vec<u8>> {
+    encode_key(&read_private(crate::signing::AVB_TEST_KEY)?.to_public_key())
 }
 
 fn encode_key(key: &PublicKey) -> Result<Vec<u8>> {
