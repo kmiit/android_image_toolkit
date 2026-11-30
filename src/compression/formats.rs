@@ -11,7 +11,9 @@ use lz4_flex::{
 };
 use lzma_rust2::{XzOptions, XzReader, XzWriter};
 
-use crate::{brotli, files};
+use crate::files;
+
+use super::brotli;
 
 const LZ4_MAGIC: [u8; 4] = [0x04, 0x22, 0x4d, 0x18];
 const LEGACY_MAGIC: [u8; 4] = [0x02, 0x21, 0x4c, 0x18];

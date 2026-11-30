@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use lzma_rust2::{XzOptions, XzReader, XzWriter};
 
-use crate::{brotli, files};
+use crate::{compression::brotli, files};
 
 const BLOCK_SIZE: u64 = 4096;
 
