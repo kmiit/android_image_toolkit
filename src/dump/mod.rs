@@ -153,7 +153,14 @@ impl Args {
                 crate::sdat::reconstruct(input, &data, &out.join(format!("{partition}.img")), None)
             })?,
             #[cfg(feature = "boot")]
-            Kind::Boot => crate::boot::unpack(input, output)?,
+            Kind::Boot => {
+                crate::boot::unpack(input, output)?;
+                #[cfg(feature = "dtb")]
+                files::cleanup_directory_on_error(
+                    output,
+                    crate::dtb::kernel_entries(&output.join("kernel"), &output.join("kernel.dump")),
+                )?;
+            }
             #[cfg(feature = "ext4")]
             Kind::Ext4 => {
                 return crate::fs::ext4::unpack(input, output, self.portable, "/".to_owned());

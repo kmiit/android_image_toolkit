@@ -107,6 +107,50 @@ fn dump_rejects_escaping_zip_entries_and_cleans_up() {
     assert!(!root.join("outside").exists());
 }
 
+#[cfg(all(feature = "boot", feature = "dtb"))]
+#[test]
+fn dump_exports_device_trees_inside_the_kernel_segment() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join("board.dts"),
+        r#"/dts-v1/; / { model = "board"; };"#,
+    )
+    .unwrap();
+    succeeds(root, &["dtb", "compile", "board.dts", "board.dtb"]);
+    let tree = fs::read(root.join("board.dtb")).unwrap();
+
+    let mut kernel = vec![0x5a; 65535];
+    kernel[..8].copy_from_slice(&[0xd0, 0x0d, 0xfe, 0xed, 0xff, 0xff, 0xff, 0xff]);
+    kernel.extend_from_slice(&tree);
+    kernel.extend_from_slice(&[0; 7]);
+    kernel.extend_from_slice(&tree);
+    kernel.extend_from_slice(&[0; 16384]);
+    let mut boot = vec![0; 4096];
+    boot[..8].copy_from_slice(b"ANDROID!");
+    boot[8..12].copy_from_slice(&(kernel.len() as u32).to_le_bytes());
+    boot[20..24].copy_from_slice(&1580u32.to_le_bytes());
+    boot[40..44].copy_from_slice(&3u32.to_le_bytes());
+    boot.extend_from_slice(&kernel);
+    fs::write(root.join("boot.img"), boot).unwrap();
+    succeeds(root, &["dump", "boot.img", "out"]);
+
+    assert_eq!(fs::read(root.join("out/kernel")).unwrap(), kernel);
+    let matches = root.join("out/kernel.dump");
+    for name in ["01_dtbdump_board", "02_dtbdump_board"] {
+        assert_eq!(
+            fs::read(matches.join(format!("dtb/{name}.dtb"))).unwrap(),
+            tree
+        );
+        assert!(
+            fs::read_to_string(matches.join(format!("dts/{name}.dts")))
+                .unwrap()
+                .contains("model")
+        );
+    }
+    assert_eq!(fs::read_dir(matches.join("dtb")).unwrap().count(), 2);
+}
+
 #[test]
 fn dump_lists_files_and_writes_sha256sums_in_path_order() {
     let temp = tempfile::tempdir().unwrap();

@@ -13,6 +13,9 @@ mod export;
 mod fdt;
 mod table;
 
+#[cfg(all(feature = "boot", feature = "dump"))]
+pub(crate) use export::kernel_entries;
+
 const FDT_MAGIC: u32 = 0xd00dfeed;
 
 #[derive(clap::Subcommand)]
