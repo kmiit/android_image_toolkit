@@ -198,6 +198,51 @@ fn zstd_archive_and_nested_stream_validate_their_frames() {
     assert!(!root.join("invalid").exists());
 }
 
+#[cfg(feature = "archive-7z")]
+#[test]
+fn extracts_solid_7z_archives_and_cleans_up_on_corruption() {
+    // Produced by 7-Zip with solid compression and timestamps disabled.
+    let hex = concat!(
+        "377abcaf271c000496ca58648c0000000000000021000000000000004970",
+        "5a2301001c6669727374207061796c6f61640a7365636f6e64207061796c",
+        "6f61640a000000813307ae0fd01dd27c9f3f47412d1ea0d6330832efcc99",
+        "6f2de4ca84aea5b4800e1f08c06c30f1153b63a2d630234633b8e99e54fa",
+        "71eb3b6dc269fbc2be9aac44e427eb5e37a1ec4c949ba9406fbed528cfd5",
+        "28a720e466bf3dd51e8f4faef44852b322cf757cdf0017062101096b0007",
+        "0b01000123030101055d001000000c809a0a01bd9a10420000",
+    );
+    let mut archive: Vec<_> = hex
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("package.7z"), &archive).unwrap();
+    succeeds(root, &["unpack", "package.7z", "unpacked"]);
+    zip(&root.join("firmware.zip"), &[("package.7z", &archive)]);
+    succeeds(root, &["dump", "firmware.zip", "dumped"]);
+    for directory in ["unpacked", "dumped/package.7z.dump"] {
+        let directory = root.join(directory);
+        assert_eq!(
+            fs::read(directory.join("images/system.img")).unwrap(),
+            b"first payload\n"
+        );
+        assert_eq!(
+            fs::read(directory.join("images/vendor.img")).unwrap(),
+            b"second payload\n"
+        );
+    }
+
+    archive[44] ^= 1;
+    fs::write(root.join("bad.7z"), archive).unwrap();
+    let invalid = run(root, &["unpack", "bad.7z", "invalid"]);
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(!root.join("invalid").exists());
+}
+
 #[cfg(all(feature = "boot", feature = "dtb"))]
 #[test]
 fn dump_exports_device_trees_inside_the_kernel_segment() {

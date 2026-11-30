@@ -59,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Cargo feature | 命令 | 功能 |
 | --- | --- | --- |
 | `dump` | `dump`、`unpack` | 解包固件归档，或递归提取镜像、生成文件清单和 SHA-256 |
+| `archive-7z` | `dump`、`unpack` | 解包单卷、未加密的 7z，包括 solid 归档 |
 | `boot` | `boot` | 解包和重打包 boot、recovery、vendor_boot、init_boot，创建 init_boot v4 |
 | `ramdisk` | `ramdisk` | 解包和打包 CPIO ramdisk，含压缩及 Android 文件元数据 |
 | `compression` | `compression` | gzip、LZ4 frame、Android legacy LZ4、XZ、Brotli、Zstd 压缩和解压 |
@@ -82,7 +83,7 @@ ait dump fastboot-rom.tgz rom-dump
 ait dump extracted-rom/images image-dump
 ```
 
-`dump` 支持 ZIP、TAR（含 `.tar.md5`）、OTA payload、super 及已启用的镜像格式。它保留原始文件，并将嵌套镜像展开到对应的 `<文件名>.dump/`。boot 内核保存在 `boot.img.dump/kernel`，内核模块随分区或 ramdisk 的目录树导出。启用 `dtb` 时，独立设备树会导出成同名的 `dtb/01_dtbdump_<model>.dtb` 和 `dts/01_dtbdump_<model>.dts`。导出的 DTB 按 FDT 头记录的长度截取，省略尾部填充和 AVB 数据。
+`dump` 支持 ZIP、TAR（含 `.tar.md5`）、7z、OTA payload、super 及已启用的镜像格式。它保留原始文件，并将嵌套镜像展开到对应的 `<文件名>.dump/`。boot 内核保存在 `boot.img.dump/kernel`，内核模块随分区或 ramdisk 的目录树导出。启用 `dtb` 时，独立设备树会导出成同名的 `dtb/01_dtbdump_<model>.dtb` 和 `dts/01_dtbdump_<model>.dts`。导出的 DTB 按 FDT 头记录的长度截取，省略尾部填充和 AVB 数据。
 
 目录或归档中的 `super.img_sparsechunk.N` 和 `system.img.sparsechunk.N` 会按数字顺序合并，编号需要从 0 开始且连续。也可以用 `ait sparse merge super.img super.img_sparsechunk.0 super.img_sparsechunk.1` 显式生成 raw 镜像。
 

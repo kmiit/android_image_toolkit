@@ -7,7 +7,8 @@ license = "GPL-3.0-or-later"
 description = "A feature-selectable Android image toolkit for the CLI and Rust applications"
 
 [features]
-default = ["boot", "ramdisk", "sparse", "avb", "payload-pack", "erofs", "ext4", "dtb", "super", "sdat", "dump"]
+default = ["boot", "ramdisk", "sparse", "avb", "payload-pack", "erofs", "ext4", "dtb", "super", "sdat", "dump", "archive-7z"]
+archive-7z = ["dump", "dep:sevenz-rust2"]
 avb = ["dep:getrandom", "dep:rsa", "dep:sha1", "dep:sha2", "dep:tempfile"]
 boot = ["dep:abootimg-oxide", "dep:sha1", "dep:tempfile"]
 ramdisk = ["compression", "dep:hadris-cpio-raw", "dep:serde", "dep:serde_json"]
@@ -49,6 +50,7 @@ rust-fs-erofs = { git = "https://github.com/antimatter-studios/rust-fs-erofs", r
 rust-fs-ext4 = { git = "https://github.com/antimatter-studios/rust-fs-ext4", rev = "ffbe9644de6456b846b39be8e545df264301c3b9", optional = true }
 serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["bzip2", "deflate", "ppmd", "zstd"], optional = true }
 sha1 = { version = "0.11", optional = true }
 sha2 = { version = "0.11", optional = true }
 tar = { version = "0.4", default-features = false, optional = true }

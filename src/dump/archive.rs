@@ -16,6 +16,8 @@ pub(super) enum Format {
     TarMd5,
     Tgz,
     TarZstd,
+    #[cfg(feature = "archive-7z")]
+    SevenZip,
 }
 
 pub(super) fn detect(path: &Path, bytes: &[u8]) -> Option<Format> {
@@ -28,6 +30,10 @@ pub(super) fn detect(path: &Path, bytes: &[u8]) -> Option<Format> {
     }
     if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
         return Some(Format::Zip);
+    }
+    #[cfg(feature = "archive-7z")]
+    if bytes.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        return Some(Format::SevenZip);
     }
     if bytes.get(257..262) == Some(b"ustar") {
         return Some(Format::Tar);
@@ -65,6 +71,8 @@ pub(super) fn unpack(input: &Path, output: &Path, format: Format) -> Result<()> 
             zstd::stream::read::Decoder::with_buffer(BufReader::new(files::open(input)?))?,
             output,
         ),
+        #[cfg(feature = "archive-7z")]
+        Format::SevenZip => seven_zip(input, output),
     })
 }
 
@@ -165,6 +173,39 @@ fn zip(input: &Path, output: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "archive-7z")]
+fn seven_zip(input: &Path, output: &Path) -> Result<()> {
+    use sevenz_rust2::{ArchiveEntry, ArchiveReader, Error, Password};
+
+    let mut archive = ArchiveReader::new(BufReader::new(files::open(input)?), Password::empty())?;
+    let extract = |entry: &ArchiveEntry, data: &mut dyn Read| -> Result<()> {
+        ensure!(
+            !entry.is_anti_item,
+            "unsupported 7z anti-item {:?}",
+            entry.name
+        );
+        let path = output.join(relative(Path::new(&entry.name))?);
+        if entry.is_directory {
+            fs::create_dir_all(&path)?;
+        } else {
+            let size = io::copy(data, &mut create_file(&path)?)?;
+            ensure!(
+                size == entry.size,
+                "incorrect 7z entry size for {:?}",
+                entry.name
+            );
+        }
+        Ok(())
+    };
+    archive
+        .for_each_entries(|entry, data| {
+            extract(entry, data)
+                .map(|()| true)
+                .map_err(|error| Error::Other(format!("{error:#}").into()))
+        })
+        .context("extract 7z archive")
 }
 
 fn tar(input: impl Read, output: &Path) -> Result<()> {

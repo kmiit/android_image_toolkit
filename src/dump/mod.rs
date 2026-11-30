@@ -47,11 +47,11 @@ pub struct UnpackArgs {
     pub directory: PathBuf,
 }
 
-/// Extract a ZIP, TAR, compressed TAR or Odin TAR archive into a new directory.
+/// Extract a supported firmware archive into a new directory.
 pub fn unpack_archive(input: &Path, output: &Path) -> Result<()> {
     let mut reader = BufReader::new(files::open(input)?);
     let format = archive::detect(input, reader.fill_buf()?)
-        .context("expected a ZIP, TAR, compressed TAR or Odin TAR archive")?;
+        .context("unrecognized firmware archive format")?;
     archive::unpack(input, output, format)
 }
 
