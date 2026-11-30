@@ -75,7 +75,7 @@ fn incremental_ota_zip_uses_source_blocks_and_describes_streaming_ranges() {
         [vec![1; 4096], vec![2; 4096]].concat(),
     )
     .unwrap();
-    let new = [vec![1; 4096], vec![3; 4096], vec![4; 4096]].concat();
+    let new = [vec![1; 4096], vec![0; 4096], vec![4; 4096]].concat();
     fs::write(root.join("system.img"), &new).unwrap();
     fs::write(
         root.join("ota.txt"),
@@ -92,6 +92,8 @@ fn incremental_ota_zip_uses_source_blocks_and_describes_streaming_ranges() {
         "system=system.img",
         "--source-dir",
         "old",
+        "--minor-version",
+        "4",
         "--ota-metadata",
         "ota.txt",
         "--dynamic-partitions",
@@ -120,11 +122,23 @@ fn incremental_ota_zip_uses_source_blocks_and_describes_streaming_ranges() {
         raw.read_exact(&mut bytes).unwrap();
         if fields[0] == "payload_metadata.bin" {
             assert_eq!(&bytes[..4], b"CrAU");
+            let manifest = DeltaArchiveManifest::decode(&bytes[24..]).unwrap();
+            assert_eq!(manifest.minor_version, Some(4));
+            let ops = &manifest.partitions[0].operations;
+            assert_eq!(
+                ops.iter().map(|op| op.r#type()).collect::<Vec<_>>(),
+                [
+                    OperationType::SourceCopy,
+                    OperationType::Zero,
+                    OperationType::ReplaceXz
+                ]
+            );
+            let data_size = ops.iter().filter_map(|op| op.data_length).sum::<u64>();
+            assert!(data_size < 4096);
             assert_eq!(
                 zip.by_name("payload.bin").unwrap().size(),
-                size as u64 + 8192
+                size as u64 + data_size
             );
-            let manifest = DeltaArchiveManifest::decode(&bytes[24..]).unwrap();
             let dynamic = manifest.dynamic_partition_metadata.unwrap();
             assert_eq!(dynamic.snapshot_enabled, Some(true));
             assert_eq!(dynamic.groups[0].name, "main");
@@ -145,4 +159,37 @@ fn incremental_ota_zip_uses_source_blocks_and_describes_streaming_ranges() {
             assert_eq!(bytes, entry);
         }
     }
+}
+
+#[test]
+fn full_payload_uses_xz_for_zero_blocks_with_minor_version_zero() {
+    use prost::Message;
+    use unpayload::metadata::{DeltaArchiveManifest, OperationType};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let zeros = vec![0; 8192];
+    fs::write(root.join("system.img"), &zeros).unwrap();
+    for args in [
+        &["pack", "payload.bin", "-p", "system=system.img"][..],
+        &["extract", "payload.bin", "out"][..],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_ait"))
+            .current_dir(root)
+            .arg("payload")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    let bytes = fs::read(root.join("payload.bin")).unwrap();
+    let length = u64::from_be_bytes(bytes[12..20].try_into().unwrap()) as usize;
+    let manifest = DeltaArchiveManifest::decode(&bytes[24..24 + length]).unwrap();
+    assert_eq!(manifest.minor_version, Some(0));
+    assert_eq!(
+        manifest.partitions[0].operations[0].r#type(),
+        OperationType::ReplaceXz
+    );
+    assert!(bytes.len() < 4096);
+    assert_eq!(fs::read(root.join("out/system.img")).unwrap(), zeros);
 }

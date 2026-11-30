@@ -46,6 +46,9 @@ pub enum Command {
         /// Directory of original NAME.img files for an incremental payload
         #[arg(long)]
         source_dir: Option<PathBuf>,
+        /// Incremental payload minor version. Version 4 enables ZERO operations.
+        #[arg(long, requires = "source_dir", value_parser = clap::value_parser!(u32).range(3..=4))]
+        minor_version: Option<u32>,
         /// Write an unsigned OTA ZIP using these Android build metadata properties
         #[arg(long)]
         ota_metadata: Option<PathBuf>,
@@ -62,12 +65,14 @@ pub fn run(command: Command) -> Result<()> {
             output,
             partition,
             source_dir,
+            minor_version,
             ota_metadata,
             dynamic_partitions,
         } => pack::run(
             &output,
             &partition,
             source_dir.as_deref(),
+            minor_version,
             ota_metadata.as_deref(),
             dynamic_partitions.as_deref(),
         ),

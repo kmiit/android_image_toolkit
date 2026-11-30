@@ -2,11 +2,12 @@ use std::{
     collections::{BTreeMap, HashSet},
     ffi::{OsStr, OsString},
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, Write},
+    io::{self, BufRead, BufReader, Read, Seek, Write},
     path::Path,
 };
 
 use anyhow::{Context, Result, ensure};
+use lzma_rust2::{CheckType, XzOptions, XzWriter};
 use prost::Message;
 use sha2::{Digest, Sha256};
 use unpayload::metadata::{
@@ -26,14 +27,21 @@ pub fn run(
     output: &Path,
     partitions: &[OsString],
     source_dir: Option<&Path>,
+    minor_version: Option<u32>,
     ota_metadata: Option<&Path>,
     dynamic_partitions: Option<&Path>,
 ) -> Result<()> {
     let mut names = HashSet::new();
     let mut images = Vec::new();
+    let minor_version = match (source_dir, minor_version) {
+        (Some(_), None) => 3,
+        (Some(_), Some(version @ (3 | 4))) => version,
+        (None, None) => 0,
+        _ => anyhow::bail!("minor version 3 or 4 requires a source directory"),
+    };
     let mut manifest = DeltaArchiveManifest {
         block_size: Some(BLOCK as u32),
-        minor_version: Some(if source_dir.is_some() { 3 } else { 0 }),
+        minor_version: Some(minor_version),
         ..Default::default()
     };
     let ota = ota_metadata
@@ -46,6 +54,11 @@ pub fn run(
     let mut blob_offset = 0;
     let mut buffer = vec![0; CHUNK];
     let mut old_buffer = source_dir.map(|_| vec![0; CHUNK]);
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut compressed = tempfile::tempfile_in(parent).context("stage compressed OTA blocks")?;
 
     for spec in partitions {
         let (name, path) = parse_spec(spec)?;
@@ -55,8 +68,16 @@ pub fn run(
             .map(|dir| files::open(&dir.join(format!("{name}.img"))))
             .transpose()?;
         let source = source.as_mut().zip(old_buffer.as_deref_mut());
-        let update = describe(&mut image, source, name, &mut blob_offset, &mut buffer)
-            .with_context(|| format!("index {}", Path::new(&path).display()))?;
+        let update = describe(
+            &mut image,
+            source,
+            name,
+            &mut blob_offset,
+            &mut buffer,
+            &mut compressed,
+            minor_version >= 4,
+        )
+        .with_context(|| format!("index {}", Path::new(&path).display()))?;
         images.push(image);
         manifest.partitions.push(update);
     }
@@ -73,15 +94,35 @@ pub fn run(
     header.extend_from_slice(&(manifest.encoded_len() as u64).to_be_bytes());
     header.extend_from_slice(&0u32.to_be_bytes());
     manifest.encode(&mut header)?;
+    compressed.rewind()?;
 
     let mut write_data = |output: &mut dyn Write| -> Result<()> {
         for (image, partition) in images.iter_mut().zip(&manifest.partitions) {
             image.rewind()?;
             for operation in &partition.operations {
                 let size = operation.dst_extents[0].num_blocks.unwrap() as usize * BLOCK;
+                let kind = operation.r#type();
+                if kind == OperationType::ReplaceXz {
+                    image.seek_relative(size as i64)?;
+                    let length = operation.data_length.unwrap();
+                    ensure!(
+                        io::copy(&mut Read::by_ref(&mut compressed).take(length), output)?
+                            == length,
+                        "truncated staged compressed data"
+                    );
+                    continue;
+                }
                 let chunk = &mut buffer[..size];
                 image.read_exact(chunk)?;
-                let copied = operation.r#type() == OperationType::SourceCopy;
+                if kind == OperationType::Zero {
+                    ensure!(
+                        chunk.iter().all(|&byte| byte == 0),
+                        "partition {} changed during packing",
+                        partition.partition_name
+                    );
+                    continue;
+                }
+                let copied = kind == OperationType::SourceCopy;
                 let expected = if copied {
                     operation.src_sha256_hash()
                 } else {
@@ -245,6 +286,8 @@ fn describe(
     name: String,
     blob_offset: &mut u64,
     buffer: &mut [u8],
+    compressed: &mut File,
+    zero_allowed: bool,
 ) -> Result<PartitionUpdate> {
     let size = raw_size(image)?;
     let mut source = source
@@ -274,17 +317,23 @@ fn describe(
         } else {
             &[]
         };
-        let unchanged = |block: usize| {
+        let action = |block: usize| {
             let at = block * BLOCK;
-            old.get(at..at + BLOCK)
-                .is_some_and(|data| data == &bytes[at..at + BLOCK])
+            let new = &bytes[at..at + BLOCK];
+            if zero_allowed && new.iter().all(|&byte| byte == 0) {
+                OperationType::Zero
+            } else if old.get(at..at + BLOCK).is_some_and(|data| data == new) {
+                OperationType::SourceCopy
+            } else {
+                OperationType::Replace
+            }
         };
         let blocks = bytes.len() / BLOCK;
         let mut start = 0;
         while start < blocks {
-            let copy = unchanged(start);
+            let kind = action(start);
             let mut end = start + 1;
-            while end < blocks && unchanged(end) == copy {
+            while end < blocks && action(end) == kind {
                 end += 1;
             }
             let data = &bytes[start * BLOCK..end * BLOCK];
@@ -292,23 +341,33 @@ fn describe(
                 start_block: Some(offset / BLOCK as u64 + start as u64),
                 num_blocks: Some((end - start) as u64),
             };
-            let hash = Sha256::digest(data).to_vec();
             let mut operation = InstallOperation {
+                r#type: kind as i32,
                 dst_extents: vec![extent],
                 ..Default::default()
             };
-            if copy {
-                operation.r#type = OperationType::SourceCopy as i32;
-                operation.src_extents.push(extent);
-                operation.src_sha256_hash = Some(hash);
-            } else {
-                operation.r#type = OperationType::Replace as i32;
-                operation.data_offset = Some(*blob_offset);
-                operation.data_length = Some(data.len() as u64);
-                operation.data_sha256_hash = Some(hash);
-                *blob_offset = blob_offset
-                    .checked_add(data.len() as u64)
-                    .context("payload exceeds the format's size limit")?;
+            match kind {
+                OperationType::Zero => {}
+                OperationType::SourceCopy => {
+                    operation.src_extents.push(extent);
+                    operation.src_sha256_hash = Some(Sha256::digest(data).to_vec());
+                }
+                _ => {
+                    let encoded = compress_replace(data)?;
+                    let data = if encoded.len() < data.len() {
+                        operation.r#type = OperationType::ReplaceXz as i32;
+                        compressed.write_all(&encoded)?;
+                        encoded.as_slice()
+                    } else {
+                        data
+                    };
+                    operation.data_offset = Some(*blob_offset);
+                    operation.data_length = Some(data.len() as u64);
+                    operation.data_sha256_hash = Some(Sha256::digest(data).to_vec());
+                    *blob_offset = blob_offset
+                        .checked_add(data.len() as u64)
+                        .context("payload exceeds the format's size limit")?;
+                }
             }
             operations.push(operation);
             start = end;
@@ -345,6 +404,14 @@ fn describe(
         operations,
         ..Default::default()
     })
+}
+
+fn compress_replace(data: &[u8]) -> Result<Vec<u8>> {
+    let mut options = XzOptions::with_preset(1);
+    options.set_check_sum_type(CheckType::Crc32);
+    let mut writer = XzWriter::new(Vec::new(), options)?;
+    writer.write_all(data)?;
+    Ok(writer.finish()?)
 }
 
 fn raw_size(image: &mut File) -> Result<u64> {

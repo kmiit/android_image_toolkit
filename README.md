@@ -92,6 +92,8 @@ ait super extract super.img logical --slot 0 --partition system_a,vendor_a
 
 增量 payload 需要同名的旧版分区镜像，远程 payload 需要服务器支持 HTTP Range。`dump`、`payload extract`、`super extract` 和 `erofs unpack` 默认按可用 CPU 数量并行处理，可用 `--threads N` 限制并发。
 
+`payload pack` 会为较小的压缩块使用 `REPLACE_XZ`。增量打包默认使用 minor version 3，目标设备支持 minor version 4 时可加 `--minor-version 4` 省略全零数据块。
+
 ### 打包 super 和 Brotli
 
 ```sh
