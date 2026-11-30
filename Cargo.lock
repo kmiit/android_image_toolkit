@@ -39,6 +39,7 @@ dependencies = [
  "lp-sparse-rs",
  "lz4_flex 0.14.2",
  "lzma-rust2",
+ "md-5",
  "pcre2",
  "prost",
  "rayon",
@@ -933,6 +934,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c7861572250348d13073a9035c6a83f3e583ec9a76a65ce92f338fe1107d8f5"
 dependencies = [
  "sha2 0.11.2",
+]
+
+[[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest 0.11.3",
 ]
 
 [[package]]

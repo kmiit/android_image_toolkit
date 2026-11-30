@@ -86,6 +86,8 @@ ait dump extracted-rom/images image-dump
 
 目录或归档中的 `super.img_sparsechunk.N` 和 `system.img.sparsechunk.N` 会按数字顺序合并，编号需要从 0 开始且连续。也可以用 `ait sparse merge super.img super.img_sparsechunk.0 super.img_sparsechunk.1` 显式生成 raw 镜像。
 
+`unpack` 和 `dump` 在解包 Odin 的 `.tar.md5` 时校验 TAR 数据的 MD5。
+
 内核段中匹配到的附加 FDT 写入对应的 `kernel.dump/dtb/` 和 `kernel.dump/dts/`。`all_files.txt` 记录导出路径，`all_files.sha256` 记录普通文件的校验值。同名文件已存在时，清单写入 `.ait-manifests/` 或带编号的目录。
 
 `unpack` 解开线刷包的归档目录和镜像。`dump` 还会提取其中的分区和文件。两者都直接流式读取 `.tgz` 和 `.tar.gz`。

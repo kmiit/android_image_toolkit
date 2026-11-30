@@ -47,11 +47,11 @@ pub struct UnpackArgs {
     pub directory: PathBuf,
 }
 
-/// Extract a ZIP, TAR or gzip-compressed TAR archive into a new directory.
+/// Extract a ZIP, TAR, TGZ or Odin TAR archive into a new directory.
 pub fn unpack_archive(input: &Path, output: &Path) -> Result<()> {
     let mut reader = BufReader::new(files::open(input)?);
-    let format =
-        archive::detect(input, reader.fill_buf()?).context("expected a ZIP, TAR or TGZ archive")?;
+    let format = archive::detect(input, reader.fill_buf()?)
+        .context("expected a ZIP, TAR, TGZ or Odin TAR archive")?;
     archive::unpack(input, output, format)
 }
 

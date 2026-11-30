@@ -107,6 +107,50 @@ fn dump_rejects_escaping_zip_entries_and_cleans_up() {
     assert!(!root.join("outside").exists());
 }
 
+#[test]
+fn odin_tar_validates_its_md5_trailer_before_publishing() {
+    use md5::{Digest, Md5};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data = b"Odin partition contents";
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_ustar();
+    header.set_mode(0o640);
+    header.set_size(data.len() as u64);
+    archive
+        .append_data(&mut header, "images/system.img", &data[..])
+        .unwrap();
+    let mut archive = archive.into_inner().unwrap();
+    let checksum = Md5::digest(&archive);
+    for byte in checksum {
+        write!(archive, "{byte:02x}").unwrap();
+    }
+    fs::write(root.join("short.tar.md5"), &archive).unwrap();
+    succeeds(root, &["unpack", "short.tar.md5", "short"]);
+    writeln!(archive, " *firmware.tar").unwrap();
+    fs::write(root.join("firmware.tar.md5"), &archive).unwrap();
+    succeeds(root, &["unpack", "firmware.tar.md5", "unpacked"]);
+    succeeds(root, &["dump", "firmware.tar.md5", "dumped"]);
+    for output in ["short", "unpacked", "dumped"] {
+        assert_eq!(
+            fs::read(root.join(output).join("images/system.img")).unwrap(),
+            data
+        );
+    }
+
+    archive[512] ^= 1;
+    fs::write(root.join("bad.tar.md5"), &archive).unwrap();
+    for command in ["unpack", "dump"] {
+        let invalid = run(root, &[command, "bad.tar.md5", "invalid"]);
+        assert!(!invalid.status.success(), "{invalid:?}");
+        assert!(
+            String::from_utf8_lossy(&invalid.stderr).contains("Odin TAR MD5 checksum mismatch")
+        );
+        assert!(!root.join("invalid").exists());
+    }
+}
+
 #[cfg(all(feature = "boot", feature = "dtb"))]
 #[test]
 fn dump_exports_device_trees_inside_the_kernel_segment() {

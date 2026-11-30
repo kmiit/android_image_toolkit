@@ -1,21 +1,30 @@
 use std::{
     fs::{self, File},
-    io::{self, BufReader, Read, Write},
+    io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use flate2::bufread::MultiGzDecoder;
+use md5::{Digest, Md5};
 
 use crate::files;
 
 pub(super) enum Format {
     Zip,
     Tar,
+    TarMd5,
     Tgz,
 }
 
 pub(super) fn detect(path: &Path, bytes: &[u8]) -> Option<Format> {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md5"))
+        && has_stem_extension(path, "tar")
+    {
+        return Some(Format::TarMd5);
+    }
     if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
         return Some(Format::Zip);
     }
@@ -24,19 +33,22 @@ pub(super) fn detect(path: &Path, bytes: &[u8]) -> Option<Format> {
     }
     let tgz = path.extension().is_some_and(|ext| {
         ext.eq_ignore_ascii_case("tgz")
-            || (ext.eq_ignore_ascii_case("gz")
-                && path
-                    .file_stem()
-                    .and_then(|stem| Path::new(stem).extension())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tar")))
+            || (ext.eq_ignore_ascii_case("gz") && has_stem_extension(path, "tar"))
     });
     (tgz && bytes.starts_with(&[0x1f, 0x8b])).then_some(Format::Tgz)
+}
+
+fn has_stem_extension(path: &Path, extension: &str) -> bool {
+    path.file_stem()
+        .and_then(|stem| Path::new(stem).extension())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
 }
 
 pub(super) fn unpack(input: &Path, output: &Path, format: Format) -> Result<()> {
     files::directory(output, |output| match format {
         Format::Zip => zip(input, output),
         Format::Tar => tar(BufReader::new(files::open(input)?), output),
+        Format::TarMd5 => tar_md5(input, output),
         Format::Tgz => {
             let mut gzip = MultiGzDecoder::new(BufReader::new(files::open(input)?));
             tar(&mut gzip, output)?;
@@ -45,6 +57,77 @@ pub(super) fn unpack(input: &Path, output: &Path, format: Format) -> Result<()> 
             Ok(())
         }
     })
+}
+
+fn tar_md5(input: &Path, output: &Path) -> Result<()> {
+    let mut input = BufReader::new(files::open(input)?);
+    let len = input.get_ref().metadata()?.len();
+    let mut tail = vec![0; len.min(64 * 1024) as usize];
+    let tail_at = len - tail.len() as u64;
+    input.seek(SeekFrom::Start(tail_at))?;
+    input.read_exact(&mut tail)?;
+
+    // The checksum line immediately follows the NUL-padded TAR archive.
+    let trailer = tail
+        .iter()
+        .rposition(|&byte| byte == 0)
+        .map(|index| index + 1)
+        .context("missing Odin TAR end padding")?;
+    let tar_size = tail_at + trailer as u64;
+    ensure!(
+        tar_size >= 512 && tar_size.is_multiple_of(512),
+        "invalid Odin TAR checksum offset"
+    );
+    let line = &tail[trailer..];
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let (hex, name) = line
+        .split_at_checked(32)
+        .context("missing Odin TAR MD5 checksum")?;
+    ensure!(
+        hex.iter().all(u8::is_ascii_hexdigit),
+        "invalid Odin TAR MD5 checksum"
+    );
+    ensure!(
+        name.is_empty()
+            || (name.len() > 2
+                && (name.starts_with(b"  ") || name.starts_with(b" *"))
+                && !name.contains(&b'\n')
+                && !name.contains(&b'\r')),
+        "invalid Odin TAR MD5 checksum line"
+    );
+    let mut expected = [0; 16];
+    for (byte, pair) in expected.iter_mut().zip(hex.as_chunks::<2>().0) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair)?, 16)
+            .context("invalid Odin TAR MD5 checksum")?;
+    }
+
+    input.rewind()?;
+    let mut input = Md5Reader {
+        inner: input.take(tar_size),
+        digest: Md5::new(),
+    };
+    tar(&mut input, output)?;
+    io::copy(&mut input, &mut io::sink())?;
+    ensure!(input.inner.limit() == 0, "truncated Odin TAR archive");
+    ensure!(
+        input.digest.finalize().as_slice() == expected,
+        "Odin TAR MD5 checksum mismatch"
+    );
+    Ok(())
+}
+
+struct Md5Reader<R> {
+    inner: R,
+    digest: Md5,
+}
+
+impl<R: Read> Read for Md5Reader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let size = self.inner.read(buffer)?;
+        self.digest.update(&buffer[..size]);
+        Ok(size)
+    }
 }
 
 fn zip(input: &Path, output: &Path) -> Result<()> {
