@@ -8,9 +8,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use clap::builder::{OsStringValueParser, TypedValueParser};
 use liblp::{
     LP_METADATA_GEOMETRY_MAGIC, LP_SECTOR_SIZE, LP_TARGET_TYPE_LINEAR, LP_TARGET_TYPE_ZERO,
-    LpMetadata, LpMetadataExtent, LpMetadataPartition, get_total_metadata_size,
+    LpMetadata, LpMetadataExtent, LpMetadataGeometry, LpMetadataPartition, get_total_metadata_size,
     read_logical_partition_geometry, read_metadata, read_metadata_from_reader,
 };
 use lp_sparse::{
@@ -23,7 +24,7 @@ use crate::files;
 mod pack;
 
 pub use liblp::PartitionGroup;
-pub use pack::{PackOptions, Partition, pack};
+pub use pack::{PackOptions, Partition, pack, repack};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -52,6 +53,23 @@ pub enum Command {
         #[command(flatten)]
         options: PackOptions,
     },
+    /// Rebuild an image using the partition layout from a stock super image
+    Repack {
+        template: PathBuf,
+        output: PathBuf,
+        /// Directory with replacement NAME.img files
+        #[arg(long)]
+        images_dir: Option<PathBuf>,
+        /// Override a partition image, or omit FILE to empty that partition
+        #[arg(short, long, value_name = "NAME[=FILE]", value_parser = OsStringValueParser::new().try_map(pack::parse_partition))]
+        partition: Vec<Partition>,
+        /// Metadata slot to use as the template
+        #[arg(long, default_value_t = 0)]
+        slot: u32,
+        /// Write Android sparse output
+        #[arg(long)]
+        sparse: bool,
+    },
 }
 
 pub fn run(command: Command) -> Result<()> {
@@ -71,6 +89,21 @@ pub fn run(command: Command) -> Result<()> {
             threads,
         } => unpack(&image, &directory, slot, &partition, threads),
         Command::Pack { output, options } => pack(&output, &options),
+        Command::Repack {
+            template,
+            output,
+            images_dir,
+            partition,
+            slot,
+            sparse,
+        } => repack(
+            &template,
+            &output,
+            images_dir.as_deref(),
+            &partition,
+            slot,
+            sparse,
+        ),
     }
 }
 
@@ -152,26 +185,12 @@ fn open_sparse(
 }
 
 fn full_metadata(input: &mut (impl Read + Seek), slot: u32, size: u64) -> Result<LpMetadata> {
-    let geometry = read_logical_partition_geometry(input)?;
-    let metadata_bytes =
-        u64::from(geometry.metadata_max_size) * u64::from(geometry.metadata_slot_count);
-    let reserved = get_total_metadata_size(0, 0);
-    ensure!(
-        metadata_bytes <= size.saturating_sub(reserved) / 2,
-        "super metadata region exceeds image size"
-    );
+    let geometry = checked_geometry(input, size)?;
     if slot < 2 {
         return Ok(read_metadata_from_reader(input, slot)?);
     }
     // Virtual A/B can reserve a third metadata slot. It has no A/B name suffix.
-    ensure!(
-        slot < geometry.metadata_slot_count,
-        "metadata slot {slot} is out of range"
-    );
-    let metadata = liblp::read_primary_metadata(input, &geometry, slot).or_else(|primary| {
-        liblp::read_backup_metadata(input, &geometry, slot)
-            .with_context(|| format!("read backup metadata after primary failed: {primary}"))
-    })?;
+    let metadata = read_metadata_copy(input, &geometry, slot)?;
     ensure!(
         metadata
             .partitions
@@ -188,6 +207,55 @@ fn full_metadata(input: &mut (impl Read + Seek), slot: u32, size: u64) -> Result
         "slot-suffixed metadata requires slot 0 or 1"
     );
     Ok(metadata)
+}
+
+fn checked_geometry(input: &mut (impl Read + Seek), size: u64) -> Result<LpMetadataGeometry> {
+    let geometry = read_logical_partition_geometry(input)?;
+    let metadata_bytes =
+        u64::from(geometry.metadata_max_size) * u64::from(geometry.metadata_slot_count);
+    ensure!(
+        metadata_bytes <= size.saturating_sub(get_total_metadata_size(0, 0)) / 2,
+        "super metadata region exceeds image size"
+    );
+    Ok(geometry)
+}
+
+fn read_metadata_copy(
+    input: &mut (impl Read + Seek),
+    geometry: &LpMetadataGeometry,
+    slot: u32,
+) -> Result<LpMetadata> {
+    ensure!(
+        slot < geometry.metadata_slot_count,
+        "metadata slot {slot} is out of range"
+    );
+    liblp::read_primary_metadata(input, geometry, slot).or_else(|primary| {
+        liblp::read_backup_metadata(input, geometry, slot)
+            .with_context(|| format!("read backup metadata after primary failed: {primary}"))
+    })
+}
+
+fn read_template(path: &Path, slot: u32) -> Result<(LpMetadata, bool)> {
+    let mut input = BufReader::new(files::open(path)?);
+    if metadata_only(&mut input)? {
+        let metadata = liblp::read_from_image_file(path)?;
+        ensure!(
+            slot < metadata.geometry.metadata_slot_count,
+            "metadata slot {slot} is out of range"
+        );
+        return Ok((metadata, true));
+    }
+    let size = input.get_ref().metadata()?.len();
+    let metadata = if is_sparse_image(&mut input)? {
+        let mut sparse = open_sparse(input, size)?;
+        let size = sparse.total_size();
+        let geometry = checked_geometry(&mut sparse, size)?;
+        read_metadata_copy(&mut sparse, &geometry, slot)?
+    } else {
+        let geometry = checked_geometry(&mut input, size)?;
+        read_metadata_copy(&mut input, &geometry, slot)?
+    };
+    Ok((metadata, false))
 }
 
 fn info(metadata: &LpMetadata) -> Result<()> {

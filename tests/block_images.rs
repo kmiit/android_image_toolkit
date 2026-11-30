@@ -116,6 +116,119 @@ fn compresses_a_standalone_brotli_stream_and_rejects_trailing_bytes() {
     assert!(!root.join("invalid.img").exists());
 }
 
+#[cfg(feature = "super")]
+#[test]
+fn super_repack_uses_stock_geometry_and_reuses_missing_partition_data() {
+    use liblp::{BlockDeviceInfo, MetadataBuilder, read_metadata, write_empty_image_file};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("system.img"), [1; 4096]).unwrap();
+    fs::write(root.join("vendor.img"), [2; 4096]).unwrap();
+    fs::write(root.join("edited.img"), [3; 8192]).unwrap();
+    let packed = ait(
+        root,
+        &[
+            "super",
+            "pack",
+            "stock.simg",
+            "--device-size",
+            "4194304",
+            "--metadata-size",
+            "8192",
+            "--metadata-slots",
+            "3",
+            "--alignment",
+            "8192",
+            "--virtual-ab",
+            "--sparse",
+            "--group",
+            "dynamic_a:16384",
+            "-p",
+            "system_a:dynamic_a=system.img",
+            "-p",
+            "vendor_a:dynamic_a=vendor.img",
+            "-p",
+            "vendor_b",
+        ],
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    let repacked = ait(
+        root,
+        &[
+            "super",
+            "repack",
+            "stock.simg",
+            "rebuilt.img",
+            "--slot",
+            "2",
+            "-p",
+            "system_a=edited.img",
+        ],
+    );
+    assert!(repacked.status.success(), "{repacked:?}");
+    let rebuild = read_metadata(&root.join("rebuilt.img"), 1).unwrap();
+    let stock = read_metadata(&root.join("stock.simg"), 1).unwrap();
+    assert_eq!(rebuild.geometry, stock.geometry);
+    assert_eq!(rebuild.header.flags, stock.header.flags);
+    assert_eq!(rebuild.block_devices, stock.block_devices);
+    assert_eq!(rebuild.groups, stock.groups);
+    let extracted = ait(root, &["super", "extract", "rebuilt.img", "parts"]);
+    assert!(extracted.status.success(), "{extracted:?}");
+    assert_eq!(
+        fs::read(root.join("parts/system_a.img")).unwrap(),
+        [3; 8192]
+    );
+    assert_eq!(
+        fs::read(root.join("parts/vendor_a.img")).unwrap(),
+        [2; 4096]
+    );
+    assert_eq!(
+        fs::metadata(root.join("parts/vendor_b.img")).unwrap().len(),
+        0
+    );
+
+    let device = BlockDeviceInfo::new("super", 4194304, 8192, 0, 4096);
+    let mut builder = MetadataBuilder::new(&[device], "super", 8192, 2).unwrap();
+    builder.add_partition("system", "default", 0).unwrap();
+    builder.add_partition("vendor", "default", 0).unwrap();
+    write_empty_image_file(&root.join("super_empty.img"), &builder.export().unwrap()).unwrap();
+    let packed = ait(
+        root,
+        &[
+            "super",
+            "repack",
+            "super_empty.img",
+            "populated.img",
+            "--images-dir",
+            ".",
+        ],
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    let extracted = ait(root, &["super", "extract", "populated.img", "populated"]);
+    assert!(extracted.status.success(), "{extracted:?}");
+    assert_eq!(
+        fs::read(root.join("populated/system.img")).unwrap(),
+        [1; 4096]
+    );
+    assert_eq!(
+        fs::read(root.join("populated/vendor.img")).unwrap(),
+        [2; 4096]
+    );
+    let unknown = ait(
+        root,
+        &[
+            "super",
+            "repack",
+            "stock.simg",
+            "invalid.img",
+            "-p",
+            "typo=edited.img",
+        ],
+    );
+    assert!(!unknown.status.success() && !root.join("invalid.img").exists());
+}
+
 #[cfg(feature = "sdat")]
 #[test]
 fn sdat_pack_writes_a_full_transfer_list_for_all_formats() {

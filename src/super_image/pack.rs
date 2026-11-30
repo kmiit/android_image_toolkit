@@ -8,8 +8,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use clap::builder::{OsStringValueParser, TypedValueParser};
 use liblp::{
-    BlockDeviceInfo, LP_DEFAULT_GROUP, LP_PARTITION_ATTR_READONLY, MetadataBuilder, PartitionGroup,
-    write_to_image_file,
+    BlockDeviceInfo, LP_DEFAULT_GROUP, LP_PARTITION_ATTR_READONLY, LP_PARTITION_ATTR_SLOT_SUFFIXED,
+    LpMetadata, MetadataBuilder, PartitionGroup, write_to_image_file,
 };
 use lp_sparse::is_sparse_image;
 
@@ -118,7 +118,7 @@ pub fn pack(output: &Path, options: &PackOptions) -> Result<()> {
             LP_PARTITION_ATTR_READONLY,
         )?;
         if let Some(image) = &part.image {
-            let size = image_size(image)
+            let size = image_size(image, BLOCK_SIZE)
                 .with_context(|| format!("read partition image {}", image.display()))?;
             if size != 0 {
                 builder.resize_partition(&part.name, size)?;
@@ -126,33 +126,162 @@ pub fn pack(output: &Path, options: &PackOptions) -> Result<()> {
             }
         }
     }
-    let metadata = builder.export()?;
+    write_image(output, &builder.export()?, &images, options.sparse)
+}
+
+/// Rebuild a single-device super image using one metadata slot as the layout template.
+pub fn repack(
+    template: &Path,
+    output: &Path,
+    images_dir: Option<&Path>,
+    replacements: &[Partition],
+    slot: u32,
+    sparse: bool,
+) -> Result<()> {
+    let (mut metadata, empty) = super::read_template(template, slot)?;
+    ensure!(
+        metadata.block_devices.len() == 1,
+        "super repack requires a single block device"
+    );
+    if let Some(directory) = images_dir {
+        ensure!(
+            directory.is_dir(),
+            "{} is not a directory",
+            directory.display()
+        );
+    }
+
+    let block_size = metadata.geometry.logical_block_size;
+    let mut replacements_by_name = HashMap::new();
+    for part in replacements {
+        ensure!(
+            part.group.is_none(),
+            "repack uses the group stored in the template"
+        );
+        ensure!(
+            replacements_by_name
+                .insert(part.name.as_str(), &part.image)
+                .is_none(),
+            "duplicate replacement {:?}",
+            part.name
+        );
+    }
+    let mut images = HashMap::new();
+    let mut missing = Vec::new();
+    for part in &mut metadata.partitions {
+        ensure!(
+            valid_name(&part.name),
+            "invalid partition name {:?}",
+            part.name
+        );
+        let name = if part.attributes & LP_PARTITION_ATTR_SLOT_SUFFIXED == 0 {
+            part.name.clone()
+        } else {
+            format!("{}{}", part.name, liblp::slot_suffix_for_slot_number(slot)?)
+        };
+        let original_has_data = part.num_extents != 0;
+        part.first_extent_index = 0;
+        part.num_extents = 0;
+
+        if let Some(image) = replacements_by_name.remove(name.as_str()) {
+            if let Some(image) = image {
+                images.insert(part.name.clone(), image.clone());
+            }
+            continue;
+        }
+        if let Some(directory) = images_dir {
+            let image = directory.join(format!("{name}.img"));
+            if image.try_exists()? {
+                images.insert(part.name.clone(), image);
+                continue;
+            }
+        }
+        if original_has_data {
+            ensure!(
+                !empty,
+                "template has no image data for {name:?}; supply a replacement"
+            );
+            missing.push((part.name.clone(), name));
+        }
+    }
+    ensure!(
+        replacements_by_name.is_empty(),
+        "unknown replacement partitions: {:?}",
+        replacements_by_name.keys()
+    );
+    metadata.extents.clear();
+
+    let temporary = if missing.is_empty() {
+        None
+    } else {
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let temporary = tempfile::tempdir_in(parent)?;
+        let directory = temporary.path().join("partitions");
+        let names: Vec<_> = missing.iter().map(|(_, name)| name.clone()).collect();
+        super::unpack(template, &directory, slot, &names, None)?;
+        for (stored_name, name) in missing {
+            images.insert(stored_name, directory.join(format!("{name}.img")));
+        }
+        Some(temporary)
+    };
+
+    let mut builder = MetadataBuilder::from_metadata(&metadata)?;
+    // Allocate in partition table order so extents stay ordered on the device.
+    for part in &metadata.partitions {
+        if let Some(image) = images.get(&part.name) {
+            let size = image_size(image, block_size)
+                .with_context(|| format!("read partition image {}", image.display()))?;
+            if size == 0 {
+                images.remove(&part.name);
+            } else {
+                builder.resize_partition(&part.name, size)?;
+            }
+        }
+    }
+    let mut rebuilt = builder.export()?;
+    for (new, original) in rebuilt.groups.iter_mut().zip(metadata.groups) {
+        new.flags = original.flags;
+    }
+    let result = write_image(output, &rebuilt, &images, sparse);
+    drop(temporary);
+    result
+}
+
+fn write_image(
+    output: &Path,
+    metadata: &LpMetadata,
+    images: &HashMap<String, PathBuf>,
+    sparse: bool,
+) -> Result<()> {
     files::write_named(output, |output| {
         write_to_image_file(
             output.path(),
-            &metadata,
-            BLOCK_SIZE,
-            &images,
-            options.sparse,
+            metadata,
+            metadata.geometry.logical_block_size,
+            images,
+            sparse,
         )?;
         Ok(())
     })
 }
 
-fn image_size(path: &Path) -> Result<u64> {
+fn image_size(path: &Path, block_size: u32) -> Result<u64> {
     let mut input = BufReader::new(files::open(path)?);
     let size = input.get_ref().metadata()?.len();
     if is_sparse_image(&mut input)? {
         let sparse = open_sparse(input, size)?;
         ensure!(
-            sparse.block_size() == BLOCK_SIZE,
-            "convert sparse images with a block size other than {BLOCK_SIZE} to raw first"
+            sparse.block_size() == block_size,
+            "convert sparse images with a block size other than {block_size} to raw first"
         );
         return Ok(sparse.total_size());
     }
     ensure!(
-        size.is_multiple_of(u64::from(BLOCK_SIZE)),
-        "raw image size must be a multiple of {BLOCK_SIZE} bytes"
+        size.is_multiple_of(u64::from(block_size)),
+        "raw image size must be a multiple of {block_size} bytes"
     );
     Ok(size)
 }
@@ -165,7 +294,7 @@ fn parse_group(spec: &str) -> Result<PartitionGroup> {
     })
 }
 
-fn parse_partition(spec: OsString) -> Result<Partition> {
+pub(super) fn parse_partition(spec: OsString) -> Result<Partition> {
     let bytes = spec.as_encoded_bytes();
     let separator = bytes.iter().position(|&b| b == b'=').unwrap_or(bytes.len());
     let name = std::str::from_utf8(&bytes[..separator])?;

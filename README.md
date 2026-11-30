@@ -105,6 +105,8 @@ ait sdat pack super.img block-ota
 
 `super pack` 按设备实际的 `super` 大小和分组布局生成镜像，接受 raw 分区或使用 4096 字节块的 sparse 分区。加 `--sparse` 生成 sparse 输出。省略分区镜像路径可建立空的分区条目。
 
+`ait super repack stock-super.img edited-super.img -p system_a=system.img` 从模板读取布局，直接复用未替换的分区。使用 `super_empty.img` 时可用 `--images-dir partitions/` 批量读取分区。新镜像的各份 metadata 采用 `--slot` 选定的布局。
+
 独立 `.br` 文件用 `compression decompress` 解压，文件名没有 `.br` 时指定 `--format brotli`。`sdat pack` 接收 4096 字节对齐的 raw 镜像，默认输出 `.new.dat.br`、`.transfer.list` 和空 `.patch.dat`，可用 `sdat unpack` 重建镜像。
 
 ### 修改镜像
