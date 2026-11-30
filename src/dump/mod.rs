@@ -41,9 +41,22 @@ pub struct Args {
     pub portable: bool,
 }
 
+#[derive(clap::Args)]
+pub struct UnpackArgs {
+    pub input: PathBuf,
+    pub directory: PathBuf,
+}
+
+/// Extract a ZIP, TAR or gzip-compressed TAR archive into a new directory.
+pub fn unpack_archive(input: &Path, output: &Path) -> Result<()> {
+    let mut reader = BufReader::new(files::open(input)?);
+    let format =
+        archive::detect(input, reader.fill_buf()?).context("expected a ZIP, TAR or TGZ archive")?;
+    archive::unpack(input, output, format)
+}
+
 enum Kind {
-    Zip,
-    Tar,
+    Archive(archive::Format),
     Compressed(Format),
     #[cfg(feature = "sparse")]
     Sparse,
@@ -120,8 +133,7 @@ impl Args {
             _ => false,
         };
         match kind {
-            Kind::Zip => files::directory(output, |out| archive::zip(input, out))?,
-            Kind::Tar => files::directory(output, |out| archive::tar(input, out))?,
+            Kind::Archive(format) => archive::unpack(input, output, format)?,
             Kind::Compressed(format) => files::directory(output, |out| {
                 let mut input_file = BufReader::new(files::open(input)?);
                 let file = out.join(decompressed_name(input));
@@ -255,16 +267,14 @@ fn identify(path: &Path, top: bool) -> Result<Option<Kind>> {
 
     let mut input = BufReader::with_capacity(16 * 1024, files::open(path)?);
     let bytes = input.fill_buf()?;
-    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
+    if let Some(format) = archive::detect(path, bytes) {
         // Preserve APKs, APEX packages and other ZIP-based files in a firmware tree.
-        return Ok((top
+        return Ok((!matches!(format, archive::Format::Zip)
+            || top
             || path
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("zip")))
-        .then_some(Kind::Zip));
-    }
-    if bytes.get(257..262) == Some(b"ustar") {
-        return Ok(Some(Kind::Tar));
+        .then_some(Kind::Archive(format)));
     }
     #[cfg(feature = "boot")]
     if bytes.starts_with(b"ANDROID!") || bytes.starts_with(b"VNDRBOOT") {

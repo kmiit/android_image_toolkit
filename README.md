@@ -58,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | Cargo feature | 命令 | 功能 |
 | --- | --- | --- |
-| `dump` | `dump` | 递归提取本地固件归档、镜像或目录，生成文件清单和 SHA-256 |
+| `dump` | `dump`、`unpack` | 解包固件归档，或递归提取镜像、生成文件清单和 SHA-256 |
 | `boot` | `boot` | 解包和重打包 boot、recovery、vendor_boot、init_boot，创建 init_boot v4 |
 | `ramdisk` | `ramdisk` | 解包和打包 CPIO ramdisk，含压缩及 Android 文件元数据 |
 | `compression` | `compression` | gzip、LZ4 frame、Android legacy LZ4、XZ、Brotli 压缩和解压 |
@@ -77,11 +77,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```sh
 ait dump ota.zip dump-out
 (cd dump-out && sha256sum -c all_files.sha256)
+ait unpack fastboot-rom.tgz unpacked-rom
+ait dump fastboot-rom.tgz rom-dump
 ```
 
 `dump` 支持 ZIP、TAR（含 `.tar.md5`）、OTA payload、super 及已启用的镜像格式。它保留原始文件，并将嵌套镜像展开到对应的 `<文件名>.dump/`。boot 内核保存在 `boot.img.dump/kernel`，内核模块随分区或 ramdisk 的目录树导出。启用 `dtb` 时，独立设备树会导出成同名的 `dtb/01_dtbdump_<model>.dtb` 和 `dts/01_dtbdump_<model>.dts`。导出的 DTB 按 FDT 头记录的长度截取，省略尾部填充和 AVB 数据。
 
 内核段中匹配到的附加 FDT 写入对应的 `kernel.dump/dtb/` 和 `kernel.dump/dts/`。`all_files.txt` 记录导出路径，`all_files.sha256` 记录普通文件的校验值。同名文件已存在时，清单写入 `.ait-manifests/` 或带编号的目录。
+
+`unpack` 解开线刷包的归档目录和镜像。`dump` 还会提取其中的分区和文件。两者都直接流式读取 `.tgz` 和 `.tar.gz`。
 
 ### 提取指定分区
 

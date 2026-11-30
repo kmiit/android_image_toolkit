@@ -1,14 +1,53 @@
 use std::{
     fs::{self, File},
-    io::{self, BufReader, Write},
+    io::{self, BufReader, Read, Write},
     path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use flate2::bufread::MultiGzDecoder;
 
 use crate::files;
 
-pub(super) fn zip(input: &Path, output: &Path) -> Result<()> {
+pub(super) enum Format {
+    Zip,
+    Tar,
+    Tgz,
+}
+
+pub(super) fn detect(path: &Path, bytes: &[u8]) -> Option<Format> {
+    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
+        return Some(Format::Zip);
+    }
+    if bytes.get(257..262) == Some(b"ustar") {
+        return Some(Format::Tar);
+    }
+    let tgz = path.extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("tgz")
+            || (ext.eq_ignore_ascii_case("gz")
+                && path
+                    .file_stem()
+                    .and_then(|stem| Path::new(stem).extension())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tar")))
+    });
+    (tgz && bytes.starts_with(&[0x1f, 0x8b])).then_some(Format::Tgz)
+}
+
+pub(super) fn unpack(input: &Path, output: &Path, format: Format) -> Result<()> {
+    files::directory(output, |output| match format {
+        Format::Zip => zip(input, output),
+        Format::Tar => tar(BufReader::new(files::open(input)?), output),
+        Format::Tgz => {
+            let mut gzip = MultiGzDecoder::new(BufReader::new(files::open(input)?));
+            tar(&mut gzip, output)?;
+            // The TAR end marker can precede the gzip checksum.
+            io::copy(&mut gzip, &mut io::sink())?;
+            Ok(())
+        }
+    })
+}
+
+fn zip(input: &Path, output: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(BufReader::new(files::open(input)?))?;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
@@ -29,8 +68,8 @@ pub(super) fn zip(input: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn tar(input: &Path, output: &Path) -> Result<()> {
-    let mut archive = tar::Archive::new(BufReader::new(files::open(input)?));
+fn tar(input: impl Read, output: &Path) -> Result<()> {
+    let mut archive = tar::Archive::new(input);
     let mut links = Vec::new();
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -47,12 +86,20 @@ pub(super) fn tar(input: &Path, output: &Path) -> Result<()> {
             let target = entry.link_name()?.context("missing TAR hardlink target")?;
             links.push((path, output.join(relative(&target)?)));
         } else if kind.is_file() || kind.is_contiguous() || kind.is_gnu_sparse() {
-            let size = io::copy(&mut entry, &mut create_file(&path)?)?;
+            let mut output = create_file(&path)?;
+            let size = io::copy(&mut entry, &mut output)?;
             ensure!(
                 size == entry.size(),
                 "truncated TAR entry {}",
                 path.display()
             );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Keep executable bits while keeping the extracted file accessible to its owner.
+                let mode = 0o600 | (entry.header().mode()? & 0o177);
+                output.set_permissions(fs::Permissions::from_mode(mode))?;
+            }
         } else {
             bail!("unsupported TAR entry type {kind:?} at {}", path.display());
         }

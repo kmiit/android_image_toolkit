@@ -250,6 +250,18 @@ fn dump_recursively_extracts_compressed_tar_with_links() {
     link.set_entry_type(tar::EntryType::Link);
     tar.append_link(&mut link, "images/hardlink", "images/readme")
         .unwrap();
+    #[cfg(feature = "boot")]
+    {
+        let mut boot = vec![0; 4096];
+        boot[..8].copy_from_slice(b"ANDROID!");
+        boot[20..24].copy_from_slice(&1580u32.to_le_bytes());
+        boot[40..44].copy_from_slice(&3u32.to_le_bytes());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(boot.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, "images/boot.img", &boot[..])
+            .unwrap();
+    }
     tar.finish().unwrap();
     succeeds(
         root,
@@ -262,17 +274,40 @@ fn dump_recursively_extracts_compressed_tar_with_links() {
             "gzip",
         ],
     );
-    succeeds(root, &["dump", "firmware.tar.gz", "out"]);
+    fs::copy(root.join("firmware.tar.gz"), root.join("firmware.tgz")).unwrap();
+    succeeds(root, &["unpack", "firmware.tgz", "package"]);
+    succeeds(root, &["dump", "firmware.tgz", "out"]);
+    succeeds(root, &["dump", "firmware.tar.gz", "out-long"]);
     for (name, bytes) in [
         ("readme", &b"data"[..]),
         ("link", b"readme"),
         ("hardlink", b"data"),
     ] {
-        assert_eq!(
-            fs::read(root.join("out/firmware.tar.dump/images").join(name)).unwrap(),
-            bytes
-        );
+        for out in ["package", "out", "out-long"] {
+            assert_eq!(
+                fs::read(root.join(out).join("images").join(name)).unwrap(),
+                bytes
+            );
+            assert!(!root.join(out).join("firmware.tar").exists());
+        }
     }
+    #[cfg(feature = "boot")]
+    {
+        assert!(root.join("out/images/boot.img.dump/header.bin").is_file());
+        assert!(!root.join("package/images/boot.img.dump").exists());
+    }
+    assert!(root.join("out/all_files.sha256").is_file());
+
+    let mut corrupt = fs::read(root.join("firmware.tgz")).unwrap();
+    let crc = corrupt.len() - 8;
+    corrupt[crc] ^= 1;
+    fs::write(root.join("corrupt.tgz"), corrupt).unwrap();
+    assert!(
+        !run(root, &["unpack", "corrupt.tgz", "broken"])
+            .status
+            .success()
+    );
+    assert!(!root.join("broken").exists());
 }
 
 #[cfg(all(feature = "boot", feature = "ramdisk"))]

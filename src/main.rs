@@ -33,6 +33,9 @@ enum Tool {
     #[cfg(feature = "dump")]
     /// Automatically extract firmware and its nested images
     Dump(ait::dump::Args),
+    #[cfg(feature = "dump")]
+    /// Unpack a ZIP, TAR or TGZ firmware archive
+    Unpack(ait::dump::UnpackArgs),
     #[cfg(feature = "boot")]
     /// Inspect, unpack, or repack Android boot images
     Boot(ToolArgs<ait::boot::Command>),
@@ -93,6 +96,8 @@ fn run() -> anyhow::Result<()> {
         }
         #[cfg(feature = "dump")]
         Tool::Dump(args) => args.run(),
+        #[cfg(feature = "dump")]
+        Tool::Unpack(args) => ait::dump::unpack_archive(&args.input, &args.directory),
         #[cfg(feature = "boot")]
         Tool::Boot(args) => ait::boot::run(args.command),
         #[cfg(feature = "ramdisk")]
