@@ -19,6 +19,8 @@ use crate::{
 };
 
 const MODERN_PAGE_SIZE: u32 = 4096;
+#[cfg(feature = "avb")]
+const GKI_SIGNATURE_SIZE: u32 = 4096;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -37,6 +39,14 @@ pub enum Command {
     },
     /// Display image header and section layout
     Info { image: PathBuf },
+    #[cfg(feature = "avb")]
+    /// Write the embedded GKI signature of a v4 boot image
+    SignGki {
+        image: PathBuf,
+        output: PathBuf,
+        #[command(flatten)]
+        signing: crate::signing::KeyArgs,
+    },
     /// Extract files and a reusable header into a new directory
     Unpack { image: PathBuf, directory: PathBuf },
     /// Rebuild an image from an unpacked directory
@@ -82,6 +92,17 @@ pub fn run(command: Command) -> Result<()> {
             )
         }
         Command::Info { image } => info(&image),
+        #[cfg(feature = "avb")]
+        Command::SignGki {
+            image,
+            output,
+            signing,
+        } => {
+            let key = signing
+                .load(crate::signing::AVB_TEST_KEY)?
+                .context("provide --key or --test-key")?;
+            sign_gki(&image, &output, &key)
+        }
         Command::Unpack { image, directory } => unpack(&image, &directory),
         Command::Repack {
             directory,
@@ -633,6 +654,48 @@ fn create_init_boot(
         output.write_all(&page)?;
         ramdisk.write(output)?;
         pad(output, ramdisk.size, MODERN_PAGE_SIZE)
+    })
+}
+
+/// Write an AOSP mkbootimg-style GKI signature into a v4 boot image.
+#[cfg(feature = "avb")]
+pub fn sign_gki(image: &Path, output: &Path, key: &rsa::PrivateKey) -> Result<()> {
+    let mut input = files::open(image)?;
+    let len = input.metadata()?.len();
+    let footer = Footer::read(&mut input, len)?;
+    let payload_size = footer.map_or(len, |footer| footer.original_size);
+    let mut header = Header::read(&mut input)?;
+    ensure!(
+        matches!(&header.model, Standard(StandardHeader::V3(model))
+            if model.kernel_size != 0 && model.v4_signature_size.is_some()),
+        "GKI signing requires a v4 boot image with a kernel"
+    );
+    let (sections, _) = header.layout(payload_size)?;
+    let signature = sections
+        .last()
+        .filter(|section| section.section == Section::BootSignature)
+        .context("missing v4 boot signature section")?;
+    let signature_at = signature.offset;
+    ensure!(
+        signature_at <= payload_size
+            && payload_size <= signature_at + align(signature.size, MODERN_PAGE_SIZE),
+        "unexpected bytes outside the boot image sections"
+    );
+
+    // The signature covers the final header, including its signature_size field.
+    put_le32(&mut header.bytes, 1580, GKI_SIGNATURE_SIZE);
+    files::write(output, |output| {
+        output.write_all(&header.bytes)?;
+        let data_at = header.bytes.len() as u64;
+        copy_at(&mut input, output, data_at, signature_at - data_at)?;
+        let certificate = crate::avb::gki_certificate(output, signature_at, key)?;
+        ensure!(
+            certificate.len() <= GKI_SIGNATURE_SIZE as usize,
+            "certificate exceeds the GKI signature section"
+        );
+        output.write_all(&certificate)?;
+        output.set_len(signature_at + u64::from(GKI_SIGNATURE_SIZE))?;
+        Ok(())
     })
 }
 

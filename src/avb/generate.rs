@@ -127,21 +127,13 @@ pub(super) fn write_hash_footer(
         .checked_next_multiple_of(IMAGE_BLOCK)
         .context("AVB partition size overflow")?;
     let partition_size = footer_capacity(vbmeta_at, options.partition_size)?;
-    let mut digest = input.digest()?;
+    let digest = input.digest()?;
     files::write(output, |output| {
         input.file.rewind()?;
-        let mut buffer = [0; 65536];
-        let mut remaining = input.original_size;
-        while remaining != 0 {
-            let count = remaining.min(buffer.len() as u64) as usize;
-            input.file.read_exact(&mut buffer[..count])?;
-            digest.update(&buffer[..count]);
-            output.write_all(&buffer[..count])?;
-            remaining -= count as u64;
-        }
+        let digest = hash_copy(&mut input.file, output, input.original_size, digest)?;
         let mut fields = [0; HASH_FIELDS_SIZE];
         put64(&mut fields, 0, input.original_size);
-        let descriptor = input.descriptor(HASH_TAG, &mut fields, 8, &digest.finalize());
+        let descriptor = input.descriptor(HASH_TAG, &mut fields, 8, &digest);
         append_footer(
             output,
             &descriptor,
@@ -151,6 +143,38 @@ pub(super) fn write_hash_footer(
             options.key,
         )
     })
+}
+
+fn hash_copy(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    mut remaining: u64,
+    mut digest: DigestState,
+) -> Result<Vec<u8>> {
+    let mut buffer = [0; 65536];
+    while remaining != 0 {
+        let count = remaining.min(buffer.len() as u64) as usize;
+        input.read_exact(&mut buffer[..count])?;
+        digest.update(&buffer[..count]);
+        output.write_all(&buffer[..count])?;
+        remaining -= count as u64;
+    }
+    Ok(digest.finalize())
+}
+
+#[cfg(feature = "boot")]
+pub(crate) fn gki_certificate(input: &mut File, size: u64, key: &PrivateKey) -> Result<Vec<u8>> {
+    // The mkbootimg v4 GKI signature hashes the boot image prefix with this salt.
+    let salt = [0xd0, 0x0d, 0xf0, 0x0d];
+    let algorithm = Algorithm::Sha256;
+    let digest = DigestState::new(algorithm.name(), &salt)?;
+    input.rewind()?;
+    let digest = hash_copy(input, &mut std::io::sink(), size, digest)?;
+    let mut fields = [0; HASH_FIELDS_SIZE];
+    put64(&mut fields, 0, size);
+    let descriptor =
+        encode_digest_descriptor(HASH_TAG, &mut fields, 8, "boot", algorithm, &salt, &digest);
+    super::auth::sign_unsigned(&unsigned_vbmeta(&descriptor)?, key, algorithm)
 }
 
 /// Append a dm-verity hashtree and unsigned AVB metadata to a raw partition image.
@@ -303,24 +327,44 @@ impl<'a> FooterInput<'a> {
         algorithm_at: usize,
         digest: &[u8],
     ) -> Vec<u8> {
-        let name = self.algorithm.name().as_bytes();
-        fields[algorithm_at..algorithm_at + name.len()].copy_from_slice(name);
-        put32(fields, algorithm_at + 32, self.partition.len() as u32);
-        put32(fields, algorithm_at + 36, self.salt.len() as u32);
-        put32(fields, algorithm_at + 40, digest.len() as u32);
-        let header_size = DESCRIPTOR_HEADER_SIZE as usize;
-        let data = [fields, self.partition.as_bytes(), &self.salt, digest];
-        let size =
-            (header_size + data.iter().map(|bytes| bytes.len()).sum::<usize>()).next_multiple_of(8);
-        let mut descriptor = Vec::with_capacity(size);
-        descriptor.extend_from_slice(&tag.to_be_bytes());
-        descriptor.extend_from_slice(&(size as u64 - DESCRIPTOR_HEADER_SIZE).to_be_bytes());
-        for bytes in data {
-            descriptor.extend_from_slice(bytes);
-        }
-        descriptor.resize(size, 0);
-        descriptor
+        encode_digest_descriptor(
+            tag,
+            fields,
+            algorithm_at,
+            self.partition,
+            self.algorithm,
+            &self.salt,
+            digest,
+        )
     }
+}
+
+fn encode_digest_descriptor(
+    tag: u64,
+    fields: &mut [u8],
+    algorithm_at: usize,
+    partition: &str,
+    algorithm: Algorithm,
+    salt: &[u8],
+    digest: &[u8],
+) -> Vec<u8> {
+    let name = algorithm.name().as_bytes();
+    fields[algorithm_at..algorithm_at + name.len()].copy_from_slice(name);
+    put32(fields, algorithm_at + 32, partition.len() as u32);
+    put32(fields, algorithm_at + 36, salt.len() as u32);
+    put32(fields, algorithm_at + 40, digest.len() as u32);
+    let header_size = DESCRIPTOR_HEADER_SIZE as usize;
+    let data = [fields, partition.as_bytes(), salt, digest];
+    let size =
+        (header_size + data.iter().map(|bytes| bytes.len()).sum::<usize>()).next_multiple_of(8);
+    let mut descriptor = Vec::with_capacity(size);
+    descriptor.extend_from_slice(&tag.to_be_bytes());
+    descriptor.extend_from_slice(&(size as u64 - DESCRIPTOR_HEADER_SIZE).to_be_bytes());
+    for bytes in data {
+        descriptor.extend_from_slice(bytes);
+    }
+    descriptor.resize(size, 0);
+    descriptor
 }
 
 fn read_salt(value: Option<&str>, digest_size: usize) -> Result<Vec<u8>> {

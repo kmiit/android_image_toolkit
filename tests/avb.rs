@@ -163,6 +163,37 @@ fn built_in_avb_key_signs_hash_and_hashtree_images_and_flag_edits() {
     succeeds(dir, &["avb", "verify", "edited.img", "--test-key"]);
 }
 
+#[cfg(feature = "boot")]
+#[test]
+fn signs_the_embedded_gki_certificate_of_a_v4_boot_image() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let cert_at = 3 * 4096;
+    let mut raw = vec![0; cert_at];
+    raw[..8].copy_from_slice(b"ANDROID!");
+    for (offset, value) in [(8, 512u32), (12, 64), (20, 1584), (40, 4)] {
+        raw[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    raw[4096..4096 + 512].fill(0x23);
+    raw[8192..8192 + 64].fill(0x24);
+    fs::write(dir.join("unsigned.img"), &raw).unwrap();
+    succeeds(
+        dir,
+        &["boot", "sign-gki", "unsigned.img", "boot.img", "--test-key"],
+    );
+    let boot = fs::read(dir.join("boot.img")).unwrap();
+    assert_eq!(boot.len(), cert_at + 4096);
+    raw[1580..1584].copy_from_slice(&4096u32.to_le_bytes());
+    assert_eq!(&boot[..cert_at], &raw);
+    fs::write(dir.join("certificate.img"), &boot[cert_at..]).unwrap();
+    succeeds(dir, &["avb", "verify", "certificate.img", "--test-key"]);
+    succeeds(
+        dir,
+        &["boot", "sign-gki", "boot.img", "resigned.img", "--test-key"],
+    );
+    assert_eq!(fs::read(dir.join("resigned.img")).unwrap(), boot);
+}
+
 #[test]
 fn add_hash_footer_round_trips_unaligned_payload_and_checks_ranges() {
     let temp = tempfile::tempdir().unwrap();

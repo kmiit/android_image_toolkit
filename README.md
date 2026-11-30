@@ -149,7 +149,7 @@ ait erofs pack system-work system-new.img --lz4hc
 
 文件系统和 ramdisk 工作区使用 `fs_config` 管理所有者和权限。ext4 和 EROFS 还使用 `file_contexts` 管理 SELinux 标签。`metadata.json` 保存其他重打包所需信息。Windows 默认使用可移植工作区，Unix 可通过 `unpack --portable` 生成该布局。处理 sparse 文件系统镜像时，先运行 `ait sparse to-raw`。
 
-`boot repack` 默认生成无签名镜像。原始载荷逐字节匹配时，可用 `--preserve-avb <原镜像>` 复制原 AVB 数据。`avb add-hash-footer` 和 `avb add-hashtree-footer` 为 raw 分区镜像生成无签名 VBMeta，可继续用 `avb sign` 添加 RSA 签名。Hashtree 生成支持 SHA-256、SHA-512 以及 4096 至 65536 字节的二次幂块大小，FEC 字段为零。
+`boot repack` 默认生成无签名镜像。原始载荷逐字节匹配时，可用 `--preserve-avb <原镜像>` 复制原 AVB 数据。`avb add-hash-footer` 和 `avb add-hashtree-footer` 默认生成无签名 VBMeta，可继续用 `avb sign` 添加 RSA 签名。Hashtree 生成支持 SHA-256、SHA-512 以及 4096 至 65536 字节的二次幂块大小，FEC 字段为零。
 
 `avb make-vbmeta-image` 可从带 AVB footer 的分区镜像或现有 VBMeta 合成独立的 `vbmeta.img`。同分区的同类型描述符采用最后一份。
 
@@ -173,6 +173,8 @@ ait avb verify boot-signed.img --key public.pem
 ait avb add-hash-footer boot.img boot-signed.img --partition-name boot --test-key
 ait avb add-hashtree-footer system.img system-signed.img --partition-name system --test-key
 ```
+
+同时启用 `boot` 和 `avb` 时，`ait boot sign-gki boot.img boot-gki.img --test-key` 可生成 AOSP `mkbootimg` 格式的 v4 内嵌 GKI 签名。它覆盖 boot 头、内核和 ramdisk。需要分区 AVB 签名时，可接着为 `boot-gki.img` 生成 hash footer。
 
 ### 查询和修改 AVB 校验模式
 

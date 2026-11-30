@@ -21,6 +21,8 @@ pub use crate::signing::KeyArgs;
 pub use command::{Algorithm, Command, run};
 #[cfg(feature = "dtb")]
 pub use footer::Header as FooterHeader;
+#[cfg(all(feature = "avb", feature = "boot"))]
+pub(crate) use generate::gki_certificate;
 #[cfg(feature = "avb")]
 pub use generate::{add_hash_footer, add_hashtree_footer, make_vbmeta_image};
 #[cfg(any(feature = "avb", feature = "boot"))]
