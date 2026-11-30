@@ -20,7 +20,11 @@ struct ToolArgs<T: clap::Subcommand> {
 }
 
 #[derive(Parser)]
-#[command(version, about = "Android image tools", arg_required_else_help = true)]
+#[command(
+    version,
+    about = "Android Image Toolkit",
+    arg_required_else_help = true
+)]
 struct Cli {
     #[command(subcommand)]
     tool: Tool,
