@@ -374,6 +374,29 @@ fn super_extract_uses_backup_metadata_and_parallelizes_sparse_extents() {
     );
     assert!(!result.status.success(), "{result:?}");
     assert!(!root.join("partial").exists());
+
+    let mut builder = lp_sparse::SparseBuilder::new(4096, 8192).unwrap();
+    builder.add_fill(0, 0x1234_5678, 8192).unwrap();
+    let mut encoded = Vec::new();
+    builder.write_sparse(&mut encoded, true).unwrap();
+    let checksum = &encoded[encoded.len() - 4..];
+    assert_ne!(checksum, [0; 4]);
+    // Use a valid CRC chunk with a conflicting checksum in the image header.
+    let mut wrong = checksum.to_vec();
+    wrong[0] ^= 1;
+    encoded[24..28].copy_from_slice(&wrong);
+    fs::write(root.join("bad-crc.simg"), encoded).unwrap();
+    let result = ait(root, &["super", "extract", "bad-crc.simg", "bad-crc"]);
+    assert!(!result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("sparse header CRC32 mismatch"));
+    assert!(!root.join("bad-crc").exists());
+    #[cfg(feature = "dump")]
+    {
+        let result = ait(root, &["dump", "bad-crc.simg", "bad-crc-dump"]);
+        assert!(!result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("sparse header CRC32 mismatch"));
+        assert!(!root.join("bad-crc-dump").exists());
+    }
 }
 
 #[cfg(feature = "sdat")]

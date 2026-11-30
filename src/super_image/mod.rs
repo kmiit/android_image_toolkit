@@ -167,7 +167,7 @@ fn open_sparse(
         u64::from(header.total_chunks.get()) <= file_size / CHUNK_HEADER_SIZE as u64,
         "sparse chunk table exceeds input size"
     );
-    let sparse = SparseReader::open(input)?;
+    let mut sparse = SparseReader::open(input)?;
     ensure!(
         sparse.chunks().iter().all(|chunk| match chunk {
             SparseChunk::Raw {
@@ -181,6 +181,14 @@ fn open_sparse(
         }),
         "truncated sparse raw chunk"
     );
+    let expected = sparse.header_checksum();
+    if expected != 0 {
+        let actual = sparse.compute_crc32()?;
+        ensure!(
+            actual == expected,
+            "sparse header CRC32 mismatch: expected {expected:08x}, got {actual:08x}"
+        );
+    }
     Ok(sparse)
 }
 
