@@ -106,12 +106,13 @@ impl Args {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
-            ensure!(
-                !parent.canonicalize()?.starts_with(&source),
-                "dump output must be outside the input directory"
-            );
+            let output_name = self
+                .directory
+                .file_name()
+                .context("dump output must name a new directory")?;
+            let output = parent.canonicalize()?.join(output_name);
             files::directory(&self.directory, |directory| {
-                copy_tree(&source, directory)?;
+                copy_tree(&source, directory, &output)?;
                 self.scan(directory, 0, false)
             })?;
         } else {
@@ -370,26 +371,27 @@ fn decompressed_name(path: &Path) -> OsString {
     name
 }
 
-fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
+fn copy_tree(source: &Path, destination: &Path, output: &Path) -> Result<()> {
     let mut directories = vec![(source.to_owned(), destination.to_owned())];
     while let Some((source, destination)) = directories.pop() {
         for entry in fs::read_dir(source)? {
             let entry = entry?;
+            let source = entry.path();
+            if source == output {
+                continue;
+            }
             let name = entry.file_name();
             files::check_component(name.to_str().context("input path must be UTF-8")?)?;
             let path = destination.join(name);
             let kind = entry.file_type()?;
             if kind.is_dir() {
                 fs::create_dir(&path)?;
-                directories.push((entry.path(), path));
+                directories.push((source, path));
             } else if kind.is_symlink() {
                 File::create_new(&path)?
-                    .write_all(fs::read_link(entry.path())?.as_os_str().as_encoded_bytes())?;
+                    .write_all(fs::read_link(source)?.as_os_str().as_encoded_bytes())?;
             } else {
-                io::copy(
-                    &mut files::open(&entry.path())?,
-                    &mut File::create_new(&path)?,
-                )?;
+                io::copy(&mut files::open(&source)?, &mut File::create_new(&path)?)?;
             }
         }
     }

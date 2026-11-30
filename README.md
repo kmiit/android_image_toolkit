@@ -79,6 +79,7 @@ ait dump ota.zip dump-out
 (cd dump-out && sha256sum -c all_files.sha256)
 ait unpack fastboot-rom.tgz unpacked-rom
 ait dump fastboot-rom.tgz rom-dump
+ait dump extracted-rom/images image-dump
 ```
 
 `dump` 支持 ZIP、TAR（含 `.tar.md5`）、OTA payload、super 及已启用的镜像格式。它保留原始文件，并将嵌套镜像展开到对应的 `<文件名>.dump/`。boot 内核保存在 `boot.img.dump/kernel`，内核模块随分区或 ramdisk 的目录树导出。启用 `dtb` 时，独立设备树会导出成同名的 `dtb/01_dtbdump_<model>.dtb` 和 `dts/01_dtbdump_<model>.dts`。导出的 DTB 按 FDT 头记录的长度截取，省略尾部填充和 AVB 数据。
@@ -86,6 +87,8 @@ ait dump fastboot-rom.tgz rom-dump
 内核段中匹配到的附加 FDT 写入对应的 `kernel.dump/dtb/` 和 `kernel.dump/dts/`。`all_files.txt` 记录导出路径，`all_files.sha256` 记录普通文件的校验值。同名文件已存在时，清单写入 `.ait-manifests/` 或带编号的目录。
 
 `unpack` 解开线刷包的归档目录和镜像。`dump` 还会提取其中的分区和文件。两者都直接流式读取 `.tgz` 和 `.tar.gz`。
+
+目录输入保留各镜像的相对路径，在对应的 `<文件名>.dump/` 下生成工作区。输出目录也可以放在输入目录内，例如 `ait dump images images/out`。
 
 ### 提取指定分区
 

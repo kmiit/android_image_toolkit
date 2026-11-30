@@ -420,9 +420,13 @@ fn sdat_applies_ranges_and_rejects_trailing_brotli_data() {
             fs::read(root.join("out/system.transfer.list.dump/system.img")).unwrap(),
             expected
         );
-        let invalid = ait(root, &["dump", "inputs", "inputs/out"]);
-        assert!(!invalid.status.success(), "{invalid:?}");
-        assert!(!root.join("inputs/out").exists());
+        let nested = ait(root, &["dump", "inputs", "inputs/out"]);
+        assert!(nested.status.success(), "{nested:?}");
+        assert!(!root.join("inputs/out/out").exists());
+        assert_eq!(
+            fs::read(root.join("inputs/out/system.transfer.list.dump/system.img")).unwrap(),
+            expected
+        );
     }
 
     compressed.push(0);

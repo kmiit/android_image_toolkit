@@ -202,6 +202,39 @@ fn dump_preserves_existing_manifests_in_the_input() {
     assert!(sums.ends_with("  all_files.txt\n"));
 }
 
+#[cfg(feature = "boot")]
+#[test]
+fn dump_walks_a_directory_of_images_with_an_output_inside_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir_all(root.join("firmware/images")).unwrap();
+    fs::write(root.join("firmware/flash.sh"), b"script\n").unwrap();
+    fs::write(root.join("firmware/images/unknown.img"), b"unknown").unwrap();
+    let mut image = vec![0; 4096];
+    image[..8].copy_from_slice(b"ANDROID!");
+    image[20..24].copy_from_slice(&1580u32.to_le_bytes());
+    image[40..44].copy_from_slice(&3u32.to_le_bytes());
+    for name in ["boot.img", "images/recovery.img"] {
+        fs::write(root.join("firmware").join(name), &image).unwrap();
+    }
+    succeeds(root, &["dump", "firmware", "firmware/images/out"]);
+    let result = root.join("firmware/images/out");
+    assert!(result.join("boot.img.dump/header.bin").is_file());
+    assert!(result.join("images/recovery.img.dump/header.bin").is_file());
+    assert_eq!(
+        fs::read(result.join("images/unknown.img")).unwrap(),
+        b"unknown"
+    );
+    assert_eq!(fs::read(result.join("flash.sh")).unwrap(), b"script\n");
+    assert!(!result.join("images/out").exists());
+    let list = fs::read_to_string(result.join("all_files.txt")).unwrap();
+    assert!(
+        list.lines()
+            .any(|line| line == "images/recovery.img.dump/header.bin")
+    );
+    assert!(result.join("all_files.sha256").is_file());
+}
+
 #[cfg(all(unix, feature = "ramdisk"))]
 #[test]
 fn dump_lists_native_symlinks_and_escapes_manifest_paths() {
