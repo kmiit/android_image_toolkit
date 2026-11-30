@@ -1,14 +1,13 @@
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
-use brotli_decompressor::Decompressor;
-use lzma_rust2::XzReader;
+use lzma_rust2::{XzOptions, XzReader, XzWriter};
 
-use crate::files;
+use crate::{brotli, files};
 
 const BLOCK_SIZE: u64 = 4096;
 
@@ -23,23 +22,98 @@ pub enum Command {
         #[arg(long, value_enum)]
         format: Option<Format>,
     },
+    /// Pack a raw image as full OTA transfer list and data files
+    Pack {
+        image: PathBuf,
+        directory: PathBuf,
+        /// Output partition name. Defaults to the input filename without its extension.
+        #[arg(short, long)]
+        partition: Option<String>,
+        #[arg(long, value_enum, default_value = "brotli")]
+        format: Format,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Format {
     Raw,
+    #[value(alias = "br")]
     Brotli,
     Xz,
 }
 
 pub fn run(command: Command) -> Result<()> {
-    let Command::Unpack {
-        transfer_list,
-        new_data,
-        output,
-        format,
-    } = command;
-    reconstruct(&transfer_list, &new_data, &output, format)
+    match command {
+        Command::Unpack {
+            transfer_list,
+            new_data,
+            output,
+            format,
+        } => reconstruct(&transfer_list, &new_data, &output, format),
+        Command::Pack {
+            image,
+            directory,
+            partition,
+            format,
+        } => {
+            let partition = partition
+                .as_deref()
+                .or_else(|| image.file_stem()?.to_str())
+                .context("specify the partition name with --partition")?;
+            pack(&image, &directory, partition, format)
+        }
+    }
+}
+
+/// Write the full OTA transfer list, data, and empty patch files to a new directory.
+pub fn pack(image: &Path, directory: &Path, partition: &str, format: Format) -> Result<()> {
+    ensure!(
+        !partition.is_empty()
+            && partition
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+        "invalid partition name {partition:?}"
+    );
+    let mut input = BufReader::new(files::open(image)?);
+    let size = input.get_ref().metadata()?.len();
+    ensure!(
+        !input.fill_buf()?.starts_with(&0xed26_ff3au32.to_le_bytes()),
+        "sdat pack requires a raw image. Convert sparse images with sparse to-raw"
+    );
+    ensure!(
+        size != 0 && size.is_multiple_of(BLOCK_SIZE),
+        "raw image size must be a nonzero multiple of {BLOCK_SIZE} bytes"
+    );
+
+    let suffix = match format {
+        Format::Raw => ".new.dat",
+        Format::Brotli => ".new.dat.br",
+        Format::Xz => ".new.dat.xz",
+    };
+    files::directory(directory, |directory| {
+        let mut data = File::create_new(directory.join(format!("{partition}{suffix}")))?;
+        let mut image = input.by_ref().take(size);
+        match format {
+            Format::Raw => {
+                io::copy(&mut image, &mut data)?;
+            }
+            Format::Brotli => brotli::encode(&mut image, &mut data)?,
+            Format::Xz => {
+                let mut encoder = XzWriter::new(&mut data, XzOptions::with_preset(3))?;
+                io::copy(&mut image, &mut encoder)?;
+                encoder.finish()?;
+            }
+        }
+        ensure!(
+            image.limit() == 0 && input.read(&mut [0])? == 0,
+            "partition image size changed during packing"
+        );
+        let blocks = size / BLOCK_SIZE;
+        let mut list = File::create_new(directory.join(format!("{partition}.transfer.list")))?;
+        writeln!(list, "4\n{blocks}\n0\n0\nnew 2,0,{blocks}")?;
+        File::create_new(directory.join(format!("{partition}.patch.dat")))?;
+        Ok(())
+    })
 }
 
 pub fn reconstruct(
@@ -58,14 +132,7 @@ pub fn reconstruct(
     files::write(output, |output| match format {
         Format::Raw => unpack(transfer_list, &mut data, output),
         Format::Brotli => {
-            let mut decoder = Decompressor::new(&mut data, 64 * 1024);
-            unpack(transfer_list, &mut decoder, output)?;
-            // The decoder signals its end before checking the remaining encoded bytes.
-            ensure!(
-                decoder.read(&mut [0])? == 0 && data.read(&mut [0])? == 0,
-                "trailing bytes after the Brotli stream"
-            );
-            Ok(())
+            brotli::decode(&mut data, |decoder| unpack(transfer_list, decoder, output))
         }
         Format::Xz => unpack(
             transfer_list,

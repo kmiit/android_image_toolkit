@@ -5,7 +5,6 @@ use clap::Parser;
     feature = "boot",
     feature = "compression",
     feature = "dtb",
-    feature = "dtbo",
     feature = "erofs",
     feature = "ext4",
     feature = "payload",
@@ -43,8 +42,8 @@ enum Tool {
     #[cfg(feature = "compression")]
     /// Compress or decompress Android image payloads
     Compression(ToolArgs<ait::compression::Command>),
-    #[cfg(any(feature = "dtb", feature = "dtbo"))]
-    #[cfg_attr(feature = "dtbo", command(visible_alias = "dtbo"))]
+    #[cfg(feature = "dtb")]
+    #[command(visible_alias = "dtbo")]
     /// Work with device trees and Android DT tables
     Dtb(ToolArgs<ait::dtb::Command>),
     #[cfg(feature = "sparse")]
@@ -57,10 +56,10 @@ enum Tool {
     /// Inspect and extract Android OTA payloads
     Payload(ToolArgs<ait::payload::Command>),
     #[cfg(feature = "super")]
-    /// Inspect and extract Android dynamic partition images
+    /// Inspect, extract, and pack Android dynamic partition images
     Super(ToolArgs<ait::super_image::Command>),
     #[cfg(feature = "sdat")]
-    /// Extract raw images from full block-based OTA data
+    /// Unpack and pack full block-based OTA data
     Sdat(ToolArgs<ait::sdat::Command>),
     #[cfg(feature = "erofs")]
     /// Unpack and pack EROFS filesystem images
@@ -100,7 +99,7 @@ fn run() -> anyhow::Result<()> {
         Tool::Ramdisk(args) => ait::fs::ramdisk::run(args.command),
         #[cfg(feature = "compression")]
         Tool::Compression(args) => ait::compression::run(args.command),
-        #[cfg(any(feature = "dtb", feature = "dtbo"))]
+        #[cfg(feature = "dtb")]
         Tool::Dtb(args) => ait::dtb::run(args.command),
         #[cfg(feature = "sparse")]
         Tool::Sparse(args) => ait::sparse::run(args.command),

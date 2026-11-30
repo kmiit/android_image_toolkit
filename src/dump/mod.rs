@@ -64,7 +64,7 @@ enum Kind {
     Erofs,
     #[cfg(feature = "ramdisk")]
     Ramdisk,
-    #[cfg(any(feature = "dtb", feature = "dtbo"))]
+    #[cfg(feature = "dtb")]
     DeviceTree,
 }
 
@@ -172,7 +172,7 @@ impl Args {
             Kind::Ramdisk => {
                 return crate::fs::ramdisk::unpack(input, output, self.portable, "/".to_owned());
             }
-            #[cfg(any(feature = "dtb", feature = "dtbo"))]
+            #[cfg(feature = "dtb")]
             Kind::DeviceTree => return crate::dtb::dump(input, output),
         }
         files::cleanup_directory_on_error(output, self.scan(output, layer + 1, boot_parts))
@@ -218,10 +218,10 @@ impl Args {
 fn identify(path: &Path, top: bool) -> Result<Option<Kind>> {
     #[cfg(feature = "sdat")]
     if !top
-        && let Some(partition) = path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .and_then(|name| name.strip_suffix(".new.dat.xz"))
+        && let Some(partition) = path.file_name().and_then(OsStr::to_str).and_then(|name| {
+            name.strip_suffix(".new.dat.xz")
+                .or_else(|| name.strip_suffix(".new.dat.br"))
+        })
         && path
             .with_file_name(format!("{partition}.transfer.list"))
             .is_file()
@@ -303,9 +303,9 @@ fn identify(path: &Path, top: bool) -> Result<Option<Kind>> {
     {
         return Ok(Some(Kind::Ramdisk));
     }
-    #[cfg(any(feature = "dtb", feature = "dtbo"))]
-    if (cfg!(feature = "dtb") && bytes.starts_with(&0xd00d_feedu32.to_be_bytes()))
-        || (cfg!(feature = "dtbo") && bytes.starts_with(&0xd7b7_ab1eu32.to_be_bytes()))
+    #[cfg(feature = "dtb")]
+    if bytes.starts_with(&0xd00d_feedu32.to_be_bytes())
+        || bytes.starts_with(&0xd7b7_ab1eu32.to_be_bytes())
     {
         return Ok(Some(Kind::DeviceTree));
     }
@@ -317,7 +317,7 @@ fn identify(path: &Path, top: bool) -> Result<Option<Kind>> {
     {
         return Ok(None);
     }
-    let format = Format::detect(&mut input)?;
+    let format = Format::detect_file(path, &mut input)?;
     Ok((format != Format::Raw).then_some(Kind::Compressed(format)))
 }
 
@@ -331,7 +331,7 @@ fn boot_ramdisk(path: &Path) -> bool {
 
 fn decompressed_name(path: &Path) -> OsString {
     if path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
-        ["gz", "lz4", "xz"]
+        ["gz", "lz4", "xz", "br"]
             .iter()
             .any(|suffix| ext.eq_ignore_ascii_case(suffix))
     }) && let Some(stem) = path.file_stem()

@@ -20,6 +20,11 @@ use rayon::prelude::*;
 
 use crate::files;
 
+mod pack;
+
+pub use liblp::PartitionGroup;
+pub use pack::{PackOptions, Partition, pack};
+
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// List devices, groups and logical partitions in a super image
@@ -41,6 +46,12 @@ pub enum Command {
         #[arg(long)]
         threads: Option<NonZeroUsize>,
     },
+    /// Pack partition images into a raw or sparse super image
+    Pack {
+        output: PathBuf,
+        #[command(flatten)]
+        options: PackOptions,
+    },
 }
 
 pub fn run(command: Command) -> Result<()> {
@@ -59,6 +70,7 @@ pub fn run(command: Command) -> Result<()> {
             partition,
             threads,
         } => unpack(&image, &directory, slot, &partition, threads),
+        Command::Pack { output, options } => pack(&output, &options),
     }
 }
 
@@ -95,25 +107,7 @@ fn with_image(
 ) -> Result<()> {
     let file_size = input.get_ref().metadata()?.len();
     if is_sparse_image(&mut input)? {
-        let header = read_sparse_header(&mut input)?;
-        ensure!(
-            u64::from(header.total_chunks.get()) <= file_size / CHUNK_HEADER_SIZE as u64,
-            "sparse chunk table exceeds input size"
-        );
-        let mut sparse = SparseReader::open(input)?;
-        ensure!(
-            sparse.chunks().iter().all(|chunk| match chunk {
-                SparseChunk::Raw {
-                    data_offset,
-                    byte_len,
-                    ..
-                } => data_offset
-                    .checked_add(*byte_len)
-                    .is_some_and(|end| end <= file_size),
-                _ => true,
-            }),
-            "truncated sparse raw chunk"
-        );
+        let mut sparse = open_sparse(input, file_size)?;
         let size = sparse.total_size();
         let metadata = full_metadata(&mut sparse, slot, size)?;
         operation(metadata, size, Some(sparse.chunks()))
@@ -121,6 +115,32 @@ fn with_image(
         let metadata = full_metadata(&mut input, slot, file_size)?;
         operation(metadata, file_size, None)
     }
+}
+
+fn open_sparse(
+    mut input: BufReader<File>,
+    file_size: u64,
+) -> Result<SparseReader<BufReader<File>>> {
+    let header = read_sparse_header(&mut input)?;
+    ensure!(
+        u64::from(header.total_chunks.get()) <= file_size / CHUNK_HEADER_SIZE as u64,
+        "sparse chunk table exceeds input size"
+    );
+    let sparse = SparseReader::open(input)?;
+    ensure!(
+        sparse.chunks().iter().all(|chunk| match chunk {
+            SparseChunk::Raw {
+                data_offset,
+                byte_len,
+                ..
+            } => data_offset
+                .checked_add(*byte_len)
+                .is_some_and(|end| end <= file_size),
+            _ => true,
+        }),
+        "truncated sparse raw chunk"
+    );
+    Ok(sparse)
 }
 
 fn full_metadata(input: &mut (impl Read + Seek), slot: u32, size: u64) -> Result<LpMetadata> {
@@ -132,7 +152,34 @@ fn full_metadata(input: &mut (impl Read + Seek), slot: u32, size: u64) -> Result
         metadata_bytes <= size.saturating_sub(reserved) / 2,
         "super metadata region exceeds image size"
     );
-    Ok(read_metadata_from_reader(input, slot)?)
+    if slot < 2 {
+        return Ok(read_metadata_from_reader(input, slot)?);
+    }
+    // Virtual A/B can reserve a third metadata slot. It has no A/B name suffix.
+    ensure!(
+        slot < geometry.metadata_slot_count,
+        "metadata slot {slot} is out of range"
+    );
+    let metadata = liblp::read_primary_metadata(input, &geometry, slot).or_else(|primary| {
+        liblp::read_backup_metadata(input, &geometry, slot)
+            .with_context(|| format!("read backup metadata after primary failed: {primary}"))
+    })?;
+    ensure!(
+        metadata
+            .partitions
+            .iter()
+            .all(|part| part.attributes & liblp::LP_PARTITION_ATTR_SLOT_SUFFIXED == 0)
+            && metadata
+                .groups
+                .iter()
+                .all(|group| group.flags & liblp::LP_GROUP_SLOT_SUFFIXED == 0)
+            && metadata
+                .block_devices
+                .iter()
+                .all(|device| device.flags & liblp::LP_BLOCK_DEVICE_SLOT_SUFFIXED == 0),
+        "slot-suffixed metadata requires slot 0 or 1"
+    );
+    Ok(metadata)
 }
 
 fn info(metadata: &LpMetadata) -> Result<()> {
@@ -178,6 +225,10 @@ fn sector_bytes(sectors: u64) -> Result<u64> {
         .context("sector offset or size overflow")
 }
 
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 fn extract(
     metadata: &LpMetadata,
     image: &Path,
@@ -194,11 +245,7 @@ fn extract(
     let mut partitions = BTreeMap::new();
     for part in &metadata.partitions {
         ensure!(
-            !part.name.is_empty()
-                && part
-                    .name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            valid_name(&part.name),
             "invalid logical partition name {:?}",
             part.name
         );

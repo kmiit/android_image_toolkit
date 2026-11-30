@@ -8,7 +8,6 @@ pub(super) fn named_entries(image: &Path, directory: &Path) -> Result<()> {
     let table = directory.join("header.bin").try_exists()?;
     let prefix = if table { "dtbo" } else { "dtb" };
     let binaries = directory.join("dtb");
-    #[cfg(feature = "dtb")]
     let sources = directory.join("dts");
     let mut bytes = Vec::new();
 
@@ -33,7 +32,6 @@ pub(super) fn named_entries(image: &Path, directory: &Path) -> Result<()> {
         };
 
         let name = format!("{:02}_dtbdump", u64::from(index) + 1);
-        #[cfg(feature = "dtb")]
         let name = match tree_name(tree) {
             Some(label) => format!("{name}_{label}"),
             None => name,
@@ -42,13 +40,10 @@ pub(super) fn named_entries(image: &Path, directory: &Path) -> Result<()> {
         fs::create_dir_all(&binaries)?;
         files::write(&binary, |output| Ok(output.write_all(tree)?))?;
 
-        #[cfg(feature = "dtb")]
-        {
-            fs::create_dir_all(&sources)?;
-            let source = sources.join(format!("{name}.dts"));
-            if let Err(error) = super::fdt::decompile_quiet(&binary, &source) {
-                eprintln!("ait: decompile {}: {error:#}", binary.display());
-            }
+        fs::create_dir_all(&sources)?;
+        let source = sources.join(format!("{name}.dts"));
+        if let Err(error) = super::fdt::decompile_quiet(&binary, &source) {
+            eprintln!("ait: decompile {}: {error:#}", binary.display());
         }
     }
     Ok(())
@@ -63,7 +58,6 @@ fn fdt_bytes(bytes: &[u8]) -> Option<&[u8]> {
     bytes.get(..size)
 }
 
-#[cfg(feature = "dtb")]
 fn tree_name(bytes: &[u8]) -> Option<String> {
     use dtoolkit::{Node, Property, fdt::Fdt};
 

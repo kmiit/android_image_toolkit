@@ -387,7 +387,6 @@ fn dtb_applies_symbol_fixups_and_preserves_the_base_header() {
         phandle
     );
 
-    #[cfg(feature = "dtbo")]
     {
         use std::io::Write;
 
@@ -453,7 +452,6 @@ fn dtb_applies_symbol_fixups_and_preserves_the_base_header() {
     }
 }
 
-#[cfg(feature = "dtbo")]
 #[test]
 fn dtb_dispatches_android_tables_and_decompiles_compressed_entries() {
     use std::io::Write;

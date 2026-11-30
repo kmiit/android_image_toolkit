@@ -24,7 +24,6 @@ pub fn open(path: &Path) -> Result<File> {
     feature = "boot",
     feature = "compression",
     feature = "dtb",
-    feature = "dtbo",
     feature = "payload-pack",
     feature = "sdat",
     feature = "sparse"
@@ -38,12 +37,12 @@ pub fn write(path: &Path, operation: impl FnOnce(&mut File) -> Result<()>) -> Re
     feature = "boot",
     feature = "compression",
     feature = "dtb",
-    feature = "dtbo",
     feature = "erofs",
     feature = "ext4",
     feature = "payload-pack",
     feature = "sdat",
-    feature = "sparse"
+    feature = "sparse",
+    feature = "super"
 ))]
 pub fn write_named(
     path: &Path,
@@ -71,11 +70,11 @@ pub fn write_named(
     feature = "avb",
     feature = "boot",
     feature = "dtb",
-    feature = "dtbo",
     feature = "dump",
     feature = "erofs",
     feature = "ext4",
     feature = "payload",
+    feature = "sdat",
     feature = "super",
     feature = "ramdisk"
 ))]
@@ -98,11 +97,11 @@ pub fn directory(path: &Path, operation: impl FnOnce(&Path) -> Result<()>) -> Re
     feature = "avb",
     feature = "boot",
     feature = "dtb",
-    feature = "dtbo",
     feature = "dump",
     feature = "erofs",
     feature = "ext4",
     feature = "payload",
+    feature = "sdat",
     feature = "super",
     feature = "ramdisk"
 ))]

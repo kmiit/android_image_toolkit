@@ -1,4 +1,4 @@
-#![cfg(any(feature = "sdat", feature = "super"))]
+#![cfg(any(feature = "compression", feature = "sdat", feature = "super"))]
 
 use std::{
     fs,
@@ -12,6 +12,153 @@ fn ait(directory: &Path, args: &[&str]) -> Output {
         .args(args)
         .output()
         .unwrap()
+}
+
+#[cfg(feature = "super")]
+#[test]
+fn super_packs_raw_and_sparse_with_group_limits_and_three_metadata_slots() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let system: Vec<u8> = (0..8192).map(|offset| (offset % 251) as u8).collect();
+    let vendor = [0x12, 0x34, 0x56, 0x78].repeat(1024);
+    fs::write(root.join("system.img"), &system).unwrap();
+    let mut sparse = lp_sparse::SparseBuilder::new(4096, 4096).unwrap();
+    sparse.add_fill(0, 0x7856_3412, 4096).unwrap();
+    sparse
+        .write_sparse(
+            &mut fs::File::create(root.join("vendor.simg")).unwrap(),
+            false,
+        )
+        .unwrap();
+
+    let args = [
+        "--device-size",
+        "4194304",
+        "--metadata-slots",
+        "3",
+        "--virtual-ab",
+        "--group",
+        "dynamic_a:12288",
+        "--partition",
+        "system_a:dynamic_a=system.img",
+        "--partition",
+        "vendor_a:dynamic_a=vendor.simg",
+        "--partition",
+        "system_b",
+    ];
+    for (name, options) in [("super.img", &[][..]), ("super.simg", &["--sparse"][..])] {
+        let mut pack_args = vec!["super", "pack", name];
+        pack_args.extend(args);
+        pack_args.extend(options);
+        let packed = ait(root, &pack_args);
+        assert!(packed.status.success(), "{packed:?}");
+        let out = format!("{name}-partitions");
+        let extracted = ait(root, &["super", "extract", name, &out, "--slot", "2"]);
+        assert!(extracted.status.success(), "{extracted:?}");
+        let out = root.join(out);
+        assert_eq!(fs::read(out.join("system_a.img")).unwrap(), system);
+        assert_eq!(fs::read(out.join("vendor_a.img")).unwrap(), vendor);
+        assert_eq!(fs::metadata(out.join("system_b.img")).unwrap().len(), 0);
+        assert!(!ait(root, &pack_args).status.success());
+    }
+
+    let mut invalid_args = vec!["super", "pack", "over-limit.img"];
+    invalid_args.extend(args.map(|arg| {
+        if arg == "dynamic_a:12288" {
+            "dynamic_a:8192"
+        } else {
+            arg
+        }
+    }));
+    let invalid = ait(root, &invalid_args);
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(!root.join("over-limit.img").exists());
+}
+
+#[cfg(feature = "compression")]
+#[test]
+fn compresses_a_standalone_brotli_stream_and_rejects_trailing_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data = b"Android image data\0".repeat(4096);
+    fs::write(root.join("source.img"), &data).unwrap();
+    let compressed = ait(
+        root,
+        &[
+            "compression",
+            "compress",
+            "source.img",
+            "source.img.br",
+            "--format",
+            "br",
+        ],
+    );
+    assert!(compressed.status.success(), "{compressed:?}");
+    let decoded = ait(
+        root,
+        &["compression", "decompress", "source.img.br", "decoded.img"],
+    );
+    assert!(decoded.status.success(), "{decoded:?}");
+    assert_eq!(fs::read(root.join("decoded.img")).unwrap(), data);
+
+    use std::io::Write as _;
+    let mut corrupted = fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("source.img.br"))
+        .unwrap();
+    corrupted.write_all(&[0]).unwrap();
+    drop(corrupted);
+    let invalid = ait(
+        root,
+        &["compression", "decompress", "source.img.br", "invalid.img"],
+    );
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(!root.join("invalid.img").exists());
+}
+
+#[cfg(feature = "sdat")]
+#[test]
+fn sdat_pack_writes_a_full_transfer_list_for_all_formats() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut data = b"z".repeat(4096);
+    data.extend_from_slice(&[0; 4096]);
+    fs::write(root.join("system.img"), &data).unwrap();
+    for (format, suffix) in [("raw", ""), ("brotli", ".br"), ("xz", ".xz")] {
+        let packed = ait(
+            root,
+            &["sdat", "pack", "system.img", format, "--format", format],
+        );
+        assert!(packed.status.success(), "{packed:?}");
+        let list = format!("{format}/system.transfer.list");
+        assert_eq!(
+            fs::read_to_string(root.join(&list)).unwrap(),
+            "4\n2\n0\n0\nnew 2,0,2\n"
+        );
+        assert_eq!(
+            fs::metadata(root.join(format!("{format}/system.patch.dat")))
+                .unwrap()
+                .len(),
+            0
+        );
+        let output = format!("{format}.img");
+        let unpacked = ait(
+            root,
+            &[
+                "sdat",
+                "unpack",
+                &list,
+                &format!("{format}/system.new.dat{suffix}"),
+                &output,
+            ],
+        );
+        assert!(unpacked.status.success(), "{unpacked:?}");
+        assert_eq!(fs::read(root.join(output)).unwrap(), data);
+    }
+    fs::write(root.join("unaligned.img"), b"test").unwrap();
+    let invalid = ait(root, &["sdat", "pack", "unaligned.img", "invalid"]);
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(!root.join("invalid").exists());
 }
 
 #[cfg(feature = "super")]

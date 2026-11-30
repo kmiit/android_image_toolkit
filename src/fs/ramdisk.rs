@@ -168,7 +168,7 @@ fn export_metadata(
 
 fn decoded(path: &Path) -> Result<(BufReader<File>, Format)> {
     let mut input = BufReader::new(files::open(path)?);
-    let format = Format::detect(&mut input)?;
+    let format = Format::detect_file(path, &mut input)?;
     if format == Format::Raw {
         return Ok((input, format));
     }

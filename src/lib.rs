@@ -10,10 +10,12 @@ pub mod avb;
 #[cfg(feature = "boot")]
 /// Unpack and repack Android boot images.
 pub mod boot;
+#[cfg(any(feature = "compression", feature = "sdat"))]
+mod brotli;
 #[cfg(feature = "compression")]
 /// Detect, encode, and decode image compression formats.
 pub mod compression;
-#[cfg(any(feature = "dtb", feature = "dtbo"))]
+#[cfg(feature = "dtb")]
 /// Work with device trees and Android DT tables.
 pub mod dtb;
 #[cfg(feature = "dump")]
@@ -26,7 +28,6 @@ pub mod dump;
     feature = "dtb",
     feature = "dump",
     feature = "sparse",
-    feature = "dtbo",
     feature = "erofs",
     feature = "ext4",
     feature = "payload",
@@ -37,17 +38,17 @@ mod files;
 #[cfg(any(feature = "erofs", feature = "ext4", feature = "ramdisk"))]
 /// Unpack and pack Android ramdisks and filesystem images.
 pub mod fs;
-#[cfg(any(feature = "avb", feature = "boot", feature = "dtbo"))]
+#[cfg(any(feature = "avb", feature = "boot", feature = "dtb"))]
 mod image;
 #[cfg(feature = "payload")]
 /// Extract and build Android OTA payloads.
 pub mod payload;
 #[cfg(feature = "sdat")]
-/// Reconstruct raw images from full block-based OTAs.
+/// Unpack and pack full block-based OTA data.
 pub mod sdat;
 #[cfg(feature = "sparse")]
 /// Convert between raw and Android sparse images.
 pub mod sparse;
 #[cfg(feature = "super")]
-/// Inspect and extract Android dynamic partitions.
+/// Inspect, extract, and pack Android dynamic partitions.
 pub mod super_image;

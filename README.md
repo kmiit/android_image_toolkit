@@ -61,13 +61,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `dump` | `dump` | 递归提取本地固件归档、镜像或目录，生成文件清单和 SHA-256 |
 | `boot` | `boot` | 解包和重打包 boot、recovery、vendor_boot、init_boot，创建 init_boot v4 |
 | `ramdisk` | `ramdisk` | 解包和打包 CPIO ramdisk，含压缩及 Android 文件元数据 |
-| `compression` | `compression` | gzip、LZ4 frame、Android legacy LZ4、XZ 压缩和解压 |
+| `compression` | `compression` | gzip、LZ4 frame、Android legacy LZ4、XZ、Brotli 压缩和解压 |
 | `sparse` | `sparse` | Android sparse 与 raw 双向转换 |
-| `dtb`、`dtbo` | `dtb`（别名 `dtbo`） | 前者处理裸或拼接的 DTB，并提供 DTS 编译、反编译及 overlay 合并。后者支持 Android DT 表 |
+| `dtb` | `dtb`（别名 `dtbo`） | 裸或拼接的 DTB、Android DT 表、DTS 编译、反编译及 overlay 合并 |
 | `avb` | `avb` | 检查、提取和剥离 AVB footer 与 VBMeta，生成无签名 hash footer |
 | `payload`、`payload-pack` | `payload` | 从本地或远程全量、增量 OTA 提取分区。启用 `payload-pack` 可生成未签名 payload 或 A/B OTA ZIP |
-| `super` | `super` | 检查动态分区布局，从单个 raw 或 sparse super 镜像提取分区 |
-| `sdat` | `sdat` | 从全量块级 OTA 的 transfer list 和 new.dat 生成 raw 镜像 |
+| `super` | `super` | 检查、提取和打包单块设备的 raw 或 sparse super 镜像 |
+| `sdat` | `sdat` | 在 raw 镜像与全量块级 OTA 的 transfer list 和 new.dat 之间转换 |
 | `ext4`、`erofs` | `ext4`、`erofs` | 解包和打包 raw 文件系统镜像，支持 Android 文件元数据 |
 
 ## 常用操作
@@ -91,6 +91,21 @@ ait super extract super.img logical --slot 0 --partition system_a,vendor_a
 ```
 
 增量 payload 需要同名的旧版分区镜像，远程 payload 需要服务器支持 HTTP Range。`dump`、`payload extract`、`super extract` 和 `erofs unpack` 默认按可用 CPU 数量并行处理，可用 `--threads N` 限制并发。
+
+### 打包 super 和 Brotli
+
+```sh
+ait super pack super.img --device-size 8589934592 --metadata-slots 3 --virtual-ab \
+  --group dynamic_a:8585740288 \
+  --partition system_a:dynamic_a=system.img \
+  --partition vendor_a:dynamic_a=vendor.img
+ait compression compress super.img super.img.br --format brotli
+ait sdat pack super.img block-ota
+```
+
+`super pack` 按设备实际的 `super` 大小和分组布局生成镜像，接受 raw 分区或使用 4096 字节块的 sparse 分区。加 `--sparse` 生成 sparse 输出。省略分区镜像路径可建立空的分区条目。
+
+独立 `.br` 文件用 `compression decompress` 解压，文件名没有 `.br` 时指定 `--format brotli`。`sdat pack` 接收 4096 字节对齐的 raw 镜像，默认输出 `.new.dat.br`、`.transfer.list` 和空 `.patch.dat`，可用 `sdat unpack` 重建镜像。
 
 ### 修改镜像
 

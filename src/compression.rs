@@ -1,6 +1,6 @@
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -11,7 +11,7 @@ use lz4_flex::{
 };
 use lzma_rust2::{XzOptions, XzReader, XzWriter};
 
-use crate::files;
+use crate::{brotli, files};
 
 const LZ4_MAGIC: [u8; 4] = [0x04, 0x22, 0x4d, 0x18];
 const LEGACY_MAGIC: [u8; 4] = [0x02, 0x21, 0x4c, 0x18];
@@ -26,6 +26,8 @@ pub enum Format {
     Lz4,
     Lz4Legacy,
     Xz,
+    #[value(alias = "br")]
+    Brotli,
 }
 
 impl Format {
@@ -36,6 +38,7 @@ impl Format {
             Self::Lz4 => "lz4",
             Self::Lz4Legacy => "lz4-legacy",
             Self::Xz => "xz",
+            Self::Brotli => "brotli",
         }
     }
 
@@ -53,11 +56,23 @@ impl Format {
             Self::Raw
         })
     }
+
+    pub(crate) fn detect_file(path: &Path, input: &mut impl BufRead) -> Result<Self> {
+        let format = Self::detect(input)?;
+        if format == Self::Raw
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("br"))
+        {
+            return Ok(Self::Brotli);
+        }
+        Ok(format)
+    }
 }
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Identify a payload's compression by its magic bytes
+    /// Identify compression by magic bytes or the .br extension
     Info { input: PathBuf },
     /// Compress a raw payload
     Compress {
@@ -80,7 +95,7 @@ pub fn run(command: Command) -> Result<()> {
         Command::Info { input } => {
             println!(
                 "{}",
-                Format::detect(&mut BufReader::new(files::open(&input)?))?.name()
+                Format::detect_file(&input, &mut BufReader::new(files::open(&input)?))?.name()
             );
             Ok(())
         }
@@ -93,15 +108,15 @@ pub fn run(command: Command) -> Result<()> {
             files::write(&output, |output| compress(format, &mut input, output))
         }
         Command::Decompress {
-            input,
+            input: path,
             output,
             format,
         } => {
-            let mut input = BufReader::new(files::open(&input)?);
+            let mut input = BufReader::new(files::open(&path)?);
             let format = match format {
                 Some(format) => format,
                 None => {
-                    let detected = Format::detect(&mut input)?;
+                    let detected = Format::detect_file(&path, &mut input)?;
                     ensure!(detected != Format::Raw, "unrecognized compression format");
                     detected
                 }
@@ -131,6 +146,7 @@ pub fn compress(format: Format, input: &mut impl Read, output: &mut impl Write) 
             io::copy(input, &mut encoder)?;
             encoder.finish()?;
         }
+        Format::Brotli => brotli::encode(input, output)?,
         Format::Lz4Legacy => {
             output.write_all(&LEGACY_MAGIC)?;
             let mut buffer = vec![0; LEGACY_BLOCK];
@@ -182,6 +198,10 @@ pub fn decompress(format: Format, input: &mut impl BufRead, output: &mut impl Wr
             )
             .context("decode XZ stream")?;
         }
+        Format::Brotli => brotli::decode(input, |decoder| {
+            io::copy(decoder, output).context("decode Brotli stream")?;
+            Ok(())
+        })?,
     }
     Ok(())
 }

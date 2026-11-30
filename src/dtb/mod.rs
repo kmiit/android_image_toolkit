@@ -4,27 +4,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(feature = "dtb")]
-use anyhow::Context;
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::files;
 
 #[cfg(feature = "dump")]
 mod export;
-#[cfg(feature = "dtb")]
 mod fdt;
-#[cfg(feature = "dtbo")]
 mod table;
 
-#[cfg(any(feature = "dtb", feature = "dump"))]
 const FDT_MAGIC: u32 = 0xd00dfeed;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Inspect a raw FDT, concatenated FDTs, or an Android DT table
     Info { image: PathBuf },
-    #[cfg(feature = "dtb")]
     /// Compile DTS source into a DTB or overlay
     Compile {
         source: PathBuf,
@@ -42,7 +36,6 @@ pub enum Command {
         #[arg(long)]
         sort: bool,
     },
-    #[cfg(feature = "dtb")]
     /// Decompile a single FDT or a selected entry from an image
     Decompile {
         image: PathBuf,
@@ -54,7 +47,6 @@ pub enum Command {
         #[arg(long)]
         entry: Option<u32>,
     },
-    #[cfg(feature = "dtb")]
     #[command(visible_alias = "merge")]
     /// Apply one or more overlays to a base DTB in the supplied order
     Apply {
@@ -85,7 +77,6 @@ pub enum Command {
 pub fn run(command: Command) -> Result<()> {
     match command {
         Command::Info { image } => info(&image),
-        #[cfg(feature = "dtb")]
         Command::Compile {
             source,
             output,
@@ -94,14 +85,12 @@ pub fn run(command: Command) -> Result<()> {
             boot_cpu,
             sort,
         } => fdt::compile(&source, &output, &includes, symbols, boot_cpu, sort),
-        #[cfg(feature = "dtb")]
         Command::Decompile {
             image,
             output,
             sort,
             entry,
         } => fdt::decompile(&read_tree(&image, entry)?, &output, sort),
-        #[cfg(feature = "dtb")]
         Command::Apply {
             base,
             output,
@@ -132,33 +121,27 @@ fn read_magic(input: &mut File) -> Result<u32> {
 fn info(path: &Path) -> Result<()> {
     let mut input = files::open(path)?;
     match read_magic(&mut input)? {
-        #[cfg(feature = "dtb")]
         FDT_MAGIC => fdt::info(input),
-        #[cfg(feature = "dtbo")]
         table::MAGIC => table::info(input),
-        _ => anyhow::bail!("unrecognized or disabled device tree format"),
+        _ => anyhow::bail!("unrecognized device tree format"),
     }
 }
 
 fn extract(path: &Path, index: Option<u32>, output: &mut impl Write, raw: bool) -> Result<()> {
     let mut input = files::open(path)?;
     match read_magic(&mut input)? {
-        #[cfg(feature = "dtb")]
         FDT_MAGIC => fdt::extract(input, index, output, raw),
-        #[cfg(feature = "dtbo")]
         table::MAGIC => table::extract(input, index, output, raw),
-        _ => anyhow::bail!("unrecognized or disabled device tree format"),
+        _ => anyhow::bail!("unrecognized device tree format"),
     }
 }
 
 pub fn unpack(path: &Path, directory: &Path) -> Result<()> {
     let mut input = files::open(path)?;
     match read_magic(&mut input)? {
-        #[cfg(feature = "dtb")]
         FDT_MAGIC => fdt::unpack(input, directory),
-        #[cfg(feature = "dtbo")]
         table::MAGIC => table::unpack(input, directory),
-        _ => anyhow::bail!("unrecognized or disabled device tree format"),
+        _ => anyhow::bail!("unrecognized device tree format"),
     }
 }
 
@@ -169,24 +152,18 @@ pub fn dump(path: &Path, directory: &Path) -> Result<()> {
 }
 
 fn repack(directory: &Path, output: &Path) -> Result<()> {
-    #[cfg(all(feature = "dtbo", feature = "dtb"))]
     if directory.join("header.bin").try_exists()? {
         return table::repack(directory, output);
     }
-    #[cfg(feature = "dtb")]
-    return fdt::repack(directory, output);
-    #[cfg(not(feature = "dtb"))]
-    table::repack(directory, output)
+    fdt::repack(directory, output)
 }
 
-#[cfg(feature = "dtb")]
 fn read_tree(path: &Path, index: Option<u32>) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     extract(path, index, &mut bytes, false).with_context(|| format!("read {}", path.display()))?;
     Ok(bytes)
 }
 
-#[cfg(feature = "dtb")]
 fn read_overlay(argument: PathBuf) -> Result<(PathBuf, Vec<u8>)> {
     if let Some((path, index)) = argument
         .to_str()
