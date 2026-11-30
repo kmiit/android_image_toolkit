@@ -6,6 +6,46 @@ permissions:
   contents: read
 
 jobs:
+  source:
+    name: Package source and licenses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Install Rust toolchain
+        run: rustup update stable --no-self-update
+      - name: Package corresponding source and dependency notices
+        shell: bash
+        run: |
+          source_dir="$RUNNER_TEMP/ait-source"
+          licenses="$RUNNER_TEMP/ait-licenses"
+          mkdir -p "$source_dir/third_party/dtc" "$licenses/dtc"
+          git archive HEAD | tar -x -C "$source_dir"
+          git -C third_party/dtc archive HEAD | tar -x -C "$source_dir/third_party/dtc"
+          cp third_party/dtc/{GPL,BSD-2-Clause,README.license} "$licenses/dtc/"
+          (
+            cd "$source_dir"
+            printf '\n' >> .cargo/config.toml
+            cargo +stable vendor --locked --versioned-dirs vendor >> .cargo/config.toml
+            find vendor -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' \
+              -o -iname 'copyright*' -o -iname 'notice*' -o -iname 'authors*' \
+              -o -iname 'unlicense*' \) -exec cp --parents -t "$licenses" -- {} +
+          )
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/ait-source.tar.gz" ait-source
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ait-source
+          path: ${{ runner.temp }}/ait-source.tar.gz
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ait-licenses
+          path: ${{ runner.temp }}/ait-licenses
+          if-no-files-found: error
+          overwrite: true
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
@@ -26,6 +66,7 @@ jobs:
 
   build:
     name: ${{ matrix.target }}
+    needs: source
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -127,11 +168,23 @@ jobs:
             echo 'Expected static linkage for ait and its embedded device tree tools' >&2
             exit 1
           fi
-      - name: Package binary
-        run: tar -C "target/$TARGET/release" -czf "$RUNNER_TEMP/ait-$TARGET.tar.gz" "$EXECUTABLE"
-      - name: Package static Android binary
-        if: matrix.target == 'aarch64-linux-android'
-        run: tar -C "target/android-static/$TARGET/release" -czf "$RUNNER_TEMP/ait-$TARGET-static.tar.gz" ait
+      - uses: actions/download-artifact@v8
+        with:
+          name: ait-licenses
+          path: ${{ runner.temp }}/licenses
+      - name: Package binaries
+        run: |
+          printf 'Corresponding source for %s is in the ait-source artifact at\n%s\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            > "$RUNNER_TEMP/SOURCE.txt"
+          tar -czf "$RUNNER_TEMP/ait-$TARGET.tar.gz" \
+            -C "$GITHUB_WORKSPACE/target/$TARGET/release" "$EXECUTABLE" \
+            -C "$GITHUB_WORKSPACE" LICENSE -C "$RUNNER_TEMP" SOURCE.txt licenses
+          if [[ "$TARGET" == aarch64-linux-android ]]; then
+            tar -czf "$RUNNER_TEMP/ait-$TARGET-static.tar.gz" \
+              -C "$GITHUB_WORKSPACE/target/android-static/$TARGET/release" ait \
+              -C "$GITHUB_WORKSPACE" LICENSE -C "$RUNNER_TEMP" SOURCE.txt licenses
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: ait-${{ matrix.target }}
