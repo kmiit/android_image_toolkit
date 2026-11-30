@@ -28,17 +28,18 @@ const SELINUX: &str = "security.selinux";
 const CAPABILITY: &str = "security.capability";
 pub(super) const FILE_BUFFER_SIZE: usize = 128 * 1024;
 
-#[derive(clap::Args)]
+/// Ownership, permissions, and SELinux rules for packing a filesystem image.
+#[derive(Default, clap::Args)]
 pub struct PackMetadata {
     #[command(flatten)]
-    ownership: metadata_policy::Options,
+    pub ownership: metadata_policy::MetadataOptions,
     /// Android text file_contexts for labelling new entries (repeatable)
     #[arg(long)]
-    file_contexts: Vec<PathBuf>,
+    pub file_contexts: Vec<PathBuf>,
 }
 
 impl PackMetadata {
-    pub fn load(&self) -> Result<Policy> {
+    pub(super) fn load(&self) -> Result<Policy> {
         let mut policy = Policy::load(&self.ownership)?;
         policy.add_contexts(&self.file_contexts)?;
         Ok(policy)

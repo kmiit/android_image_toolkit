@@ -55,14 +55,8 @@ impl Format {
     }
 }
 
-#[derive(clap::Args)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
 #[derive(clap::Subcommand)]
-enum Command {
+pub enum Command {
     /// Identify a payload's compression by its magic bytes
     Info { input: PathBuf },
     /// Compress a raw payload
@@ -81,8 +75,8 @@ enum Command {
     },
 }
 
-pub fn run(args: Args) -> Result<()> {
-    match args.command {
+pub fn run(command: Command) -> Result<()> {
+    match command {
         Command::Info { input } => {
             println!(
                 "{}",

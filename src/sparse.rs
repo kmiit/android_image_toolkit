@@ -18,14 +18,8 @@ use zerocopy::FromBytes;
 
 use crate::files;
 
-#[derive(clap::Args)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
 #[derive(clap::Subcommand)]
-enum Command {
+pub enum Command {
     /// Inspect chunks and validate any embedded checksums
     Info { image: PathBuf },
     /// Expand a sparse image into a raw file
@@ -42,8 +36,8 @@ enum Command {
     },
 }
 
-pub fn run(args: Args) -> Result<()> {
-    match args.command {
+pub fn run(command: Command) -> Result<()> {
+    match command {
         Command::Info { image } => {
             let image = scan(&image, None)?;
             println!("Block size: {}", image.block_size);

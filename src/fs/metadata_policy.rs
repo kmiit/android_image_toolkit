@@ -18,11 +18,20 @@ pub const FS_CONFIG: &str = "fs_config";
 #[cfg(any(feature = "ext4", feature = "erofs"))]
 pub const FILE_CONTEXTS: &str = "file_contexts";
 
+/// Options for exporting Android filesystem metadata.
 #[derive(clap::Args)]
 pub struct ExportOptions {
     /// Android path prefix for exported metadata, such as /vendor
     #[arg(long, default_value = "/")]
-    mount_point: String,
+    pub mount_point: String,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            mount_point: "/".into(),
+        }
+    }
 }
 
 impl ExportOptions {
@@ -31,17 +40,18 @@ impl ExportOptions {
     }
 }
 
-#[derive(clap::Args)]
-pub struct Options {
+/// Android metadata rules and overrides applied during packing.
+#[derive(Default, clap::Args)]
+pub struct MetadataOptions {
     /// Android canned filesystem config for new entries
     #[arg(long)]
-    fs_config: Option<PathBuf>,
+    pub fs_config: Option<PathBuf>,
     /// Override entry metadata with a JSON object keyed by workspace path
     #[arg(long)]
-    metadata_overrides: Option<PathBuf>,
+    pub metadata_overrides: Option<PathBuf>,
     /// Image path prefix when matching Android rules, such as /vendor
     #[arg(long)]
-    mount_point: Option<String>,
+    pub mount_point: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -273,7 +283,7 @@ pub struct Resolved<'a> {
 }
 
 impl Policy {
-    pub fn load(options: &Options) -> Result<Self> {
+    pub fn load(options: &MetadataOptions) -> Result<Self> {
         let mut overrides: BTreeMap<String, Override> = options
             .metadata_overrides
             .as_deref()

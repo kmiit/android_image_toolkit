@@ -21,14 +21,8 @@ use super::{
 const BLOCK: u64 = 4096;
 const MAX_VBMETA: u64 = 64 * 1024;
 
-#[derive(clap::Args)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
 #[derive(clap::Subcommand)]
-enum Command {
+pub enum Command {
     /// Display an AVB footer and VBMeta, or inspect standalone VBMeta
     Info { image: PathBuf },
     /// Extract the footer and embedded VBMeta to a new directory
@@ -54,7 +48,7 @@ enum Command {
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-enum Algorithm {
+pub enum Algorithm {
     Sha256,
     Sha512,
 }
@@ -88,8 +82,8 @@ impl Algorithm {
     }
 }
 
-pub fn run(args: Args) -> Result<()> {
-    match args.command {
+pub fn run(command: Command) -> Result<()> {
+    match command {
         Command::Info { image } => {
             let (mut input, len, magic, footer) = open_image(&image)?;
             if let Some(footer) = footer {

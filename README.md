@@ -29,6 +29,29 @@ ANDROID_NDK_HOME=/path/to/android-ndk bash scripts/build-android.sh
 
 Android 上运行 `dtb compile`、`decompile` 或 `apply` 时，内嵌工具需要可执行的临时目录。ADB shell 默认使用 `/data/local/tmp`，也可用 `TMPDIR` 指定。
 
+## 在 Rust 项目中使用
+
+同一个 Cargo 包提供 `ait` 库，和 CLI 使用相同的 feature。仅构建库可运行 `cargo build --lib`。其他项目可通过 Cargo 依赖按需启用工具。
+
+```toml
+[dependencies]
+ait = { path = "../ait", default-features = false, features = ["sparse"] }
+```
+
+```rust
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ait::sparse::run(ait::sparse::Command::FromRaw {
+        image: "system.img".into(),
+        output: "system.sparse.img".into(),
+        block_size: 4096,
+        crc: true,
+    })?;
+    Ok(())
+}
+```
+
+各工具提供类型化的操作接口，整包提取可用 `ait::dump::Args::new(input, output).run()`。`info`、`list` 等查看命令将报告写入标准输出。
+
 ## 工具
 
 默认构建包含下表全部工具。运行 `ait <工具> --help` 或 `ait <工具> <操作> --help` 查看参数。镜像和解包目录的输出均需使用新路径。

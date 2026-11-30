@@ -12,14 +12,8 @@ use crate::files;
 
 const BLOCK_SIZE: u64 = 4096;
 
-#[derive(clap::Args)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
 #[derive(clap::Subcommand)]
-enum Command {
+pub enum Command {
     /// Reconstruct a raw partition image from a full OTA transfer list
     Unpack {
         transfer_list: PathBuf,
@@ -38,13 +32,13 @@ pub enum Format {
     Xz,
 }
 
-pub fn run(args: Args) -> Result<()> {
+pub fn run(command: Command) -> Result<()> {
     let Command::Unpack {
         transfer_list,
         new_data,
         output,
         format,
-    } = args.command;
+    } = command;
     reconstruct(&transfer_list, &new_data, &output, format)
 }
 

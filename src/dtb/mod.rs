@@ -20,14 +20,8 @@ mod table;
 #[cfg(any(feature = "dtb", feature = "dump"))]
 const FDT_MAGIC: u32 = 0xd00dfeed;
 
-#[derive(clap::Args)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
 #[derive(clap::Subcommand)]
-enum Command {
+pub enum Command {
     /// Inspect a raw FDT, concatenated FDTs, or an Android DT table
     Info { image: PathBuf },
     #[cfg(feature = "dtb")]
@@ -88,8 +82,8 @@ enum Command {
     Repack { directory: PathBuf, image: PathBuf },
 }
 
-pub fn run(args: Args) -> Result<()> {
-    match args.command {
+pub fn run(command: Command) -> Result<()> {
+    match command {
         Command::Info { image } => info(&image),
         #[cfg(feature = "dtb")]
         Command::Compile {

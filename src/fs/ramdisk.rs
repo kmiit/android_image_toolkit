@@ -24,14 +24,8 @@ use super::{
 
 const TRAILER: &str = "TRAILER!!!";
 
-#[derive(clap::Args)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
 #[derive(clap::Subcommand)]
-enum Command {
+pub enum Command {
     /// List the entries in an optionally compressed CPIO archive
     Info { archive: PathBuf },
     /// Extract files and Android metadata into a new directory
@@ -55,12 +49,12 @@ enum Command {
         #[arg(long, value_enum)]
         format: Option<Format>,
         #[command(flatten)]
-        metadata: metadata_policy::Options,
+        metadata: metadata_policy::MetadataOptions,
     },
 }
 
-pub fn run(args: Args) -> Result<()> {
-    match args.command {
+pub fn run(command: Command) -> Result<()> {
+    match command {
         Command::Info { archive } => {
             let (mut input, format) = decoded(&archive)?;
             println!("Compression: {}", format.name());

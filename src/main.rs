@@ -1,42 +1,24 @@
 use clap::Parser;
 
-#[cfg(any(feature = "avb", feature = "boot", feature = "dtb"))]
-mod avb;
-#[cfg(feature = "boot")]
-mod boot;
-#[cfg(feature = "compression")]
-mod compression;
-#[cfg(any(feature = "dtb", feature = "dtbo"))]
-mod dtb;
-#[cfg(feature = "dump")]
-mod dump;
 #[cfg(any(
     feature = "avb",
     feature = "boot",
     feature = "compression",
     feature = "dtb",
-    feature = "dump",
-    feature = "sparse",
     feature = "dtbo",
     feature = "erofs",
     feature = "ext4",
     feature = "payload",
+    feature = "ramdisk",
     feature = "sdat",
+    feature = "sparse",
     feature = "super"
 ))]
-mod files;
-#[cfg(any(feature = "erofs", feature = "ext4", feature = "ramdisk"))]
-mod fs;
-#[cfg(any(feature = "avb", feature = "boot", feature = "dtbo"))]
-mod image;
-#[cfg(feature = "payload")]
-mod payload;
-#[cfg(feature = "sdat")]
-mod sdat;
-#[cfg(feature = "sparse")]
-mod sparse;
-#[cfg(feature = "super")]
-mod super_image;
+#[derive(clap::Args)]
+struct ToolArgs<T: clap::Subcommand> {
+    #[command(subcommand)]
+    command: T,
+}
 
 #[derive(Parser)]
 #[command(version, about = "Android image tools", arg_required_else_help = true)]
@@ -51,41 +33,41 @@ enum Tool {
     Tools,
     #[cfg(feature = "dump")]
     /// Automatically extract firmware and its nested images
-    Dump(dump::Args),
+    Dump(ait::dump::Args),
     #[cfg(feature = "boot")]
     /// Inspect, unpack, or repack Android boot images
-    Boot(boot::Args),
+    Boot(ToolArgs<ait::boot::Command>),
     #[cfg(feature = "ramdisk")]
     /// Inspect, unpack, or pack Android ramdisk archives
-    Ramdisk(fs::ramdisk::Args),
+    Ramdisk(ToolArgs<ait::fs::ramdisk::Command>),
     #[cfg(feature = "compression")]
     /// Compress or decompress Android image payloads
-    Compression(compression::Args),
+    Compression(ToolArgs<ait::compression::Command>),
     #[cfg(any(feature = "dtb", feature = "dtbo"))]
     #[cfg_attr(feature = "dtbo", command(visible_alias = "dtbo"))]
     /// Work with device trees and Android DT tables
-    Dtb(dtb::Args),
+    Dtb(ToolArgs<ait::dtb::Command>),
     #[cfg(feature = "sparse")]
     /// Inspect or convert Android sparse images
-    Sparse(sparse::Args),
+    Sparse(ToolArgs<ait::sparse::Command>),
     #[cfg(feature = "avb")]
     /// Inspect, extract, strip, or add Android Verified Boot footers
-    Avb(avb::Args),
+    Avb(ToolArgs<ait::avb::Command>),
     #[cfg(feature = "payload")]
     /// Inspect and extract Android OTA payloads
-    Payload(payload::Args),
+    Payload(ToolArgs<ait::payload::Command>),
     #[cfg(feature = "super")]
     /// Inspect and extract Android dynamic partition images
-    Super(super_image::Args),
+    Super(ToolArgs<ait::super_image::Command>),
     #[cfg(feature = "sdat")]
     /// Extract raw images from full block-based OTA data
-    Sdat(sdat::Args),
+    Sdat(ToolArgs<ait::sdat::Command>),
     #[cfg(feature = "erofs")]
     /// Unpack and pack EROFS filesystem images
-    Erofs(fs::erofs::Args),
+    Erofs(ToolArgs<ait::fs::erofs::Command>),
     #[cfg(feature = "ext4")]
     /// Unpack and pack ext4 filesystem images
-    Ext4(fs::ext4::Args),
+    Ext4(ToolArgs<ait::fs::ext4::Command>),
 }
 
 fn main() -> std::process::ExitCode {
@@ -113,26 +95,26 @@ fn run() -> anyhow::Result<()> {
         #[cfg(feature = "dump")]
         Tool::Dump(args) => args.run(),
         #[cfg(feature = "boot")]
-        Tool::Boot(args) => boot::run(args),
+        Tool::Boot(args) => ait::boot::run(args.command),
         #[cfg(feature = "ramdisk")]
-        Tool::Ramdisk(args) => fs::ramdisk::run(args),
+        Tool::Ramdisk(args) => ait::fs::ramdisk::run(args.command),
         #[cfg(feature = "compression")]
-        Tool::Compression(args) => compression::run(args),
+        Tool::Compression(args) => ait::compression::run(args.command),
         #[cfg(any(feature = "dtb", feature = "dtbo"))]
-        Tool::Dtb(args) => dtb::run(args),
+        Tool::Dtb(args) => ait::dtb::run(args.command),
         #[cfg(feature = "sparse")]
-        Tool::Sparse(args) => sparse::run(args),
+        Tool::Sparse(args) => ait::sparse::run(args.command),
         #[cfg(feature = "avb")]
-        Tool::Avb(args) => avb::run(args),
+        Tool::Avb(args) => ait::avb::run(args.command),
         #[cfg(feature = "payload")]
-        Tool::Payload(args) => payload::run(args),
+        Tool::Payload(args) => ait::payload::run(args.command),
         #[cfg(feature = "super")]
-        Tool::Super(args) => super_image::run(args),
+        Tool::Super(args) => ait::super_image::run(args.command),
         #[cfg(feature = "sdat")]
-        Tool::Sdat(args) => sdat::run(args),
+        Tool::Sdat(args) => ait::sdat::run(args.command),
         #[cfg(feature = "erofs")]
-        Tool::Erofs(args) => fs::erofs::run(args),
+        Tool::Erofs(args) => ait::fs::erofs::run(args.command),
         #[cfg(feature = "ext4")]
-        Tool::Ext4(args) => fs::ext4::run(args),
+        Tool::Ext4(args) => ait::fs::ext4::run(args.command),
     }
 }

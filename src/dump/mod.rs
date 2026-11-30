@@ -21,24 +21,24 @@ const MAX_LAYERS: usize = 24;
 #[derive(clap::Args)]
 pub struct Args {
     /// Local firmware archive, image, or directory
-    input: PathBuf,
+    pub input: PathBuf,
     /// New directory to write extracted files and workspaces
-    directory: PathBuf,
+    pub directory: PathBuf,
     #[cfg(feature = "payload")]
     /// Original partition images for an incremental A/B OTA
     #[arg(long)]
-    source_dir: Option<PathBuf>,
+    pub source_dir: Option<PathBuf>,
     #[cfg(feature = "super")]
     /// Super metadata slot
     #[arg(long, default_value_t = 0)]
-    slot: u32,
+    pub slot: u32,
     /// Maximum workers for extraction and checksums (defaults to available CPUs)
     #[arg(long)]
-    threads: Option<NonZeroUsize>,
+    pub threads: Option<NonZeroUsize>,
     #[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
     /// Use portable layouts for filesystem and ramdisk workspaces
     #[arg(long)]
-    portable: bool,
+    pub portable: bool,
 }
 
 enum Kind {
@@ -69,6 +69,22 @@ enum Kind {
 }
 
 impl Args {
+    /// Create a dump with the default extraction options.
+    pub fn new(input: impl Into<PathBuf>, directory: impl Into<PathBuf>) -> Self {
+        Self {
+            input: input.into(),
+            directory: directory.into(),
+            #[cfg(feature = "payload")]
+            source_dir: None,
+            #[cfg(feature = "super")]
+            slot: 0,
+            threads: None,
+            #[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
+            portable: false,
+        }
+    }
+
+    /// Extract the firmware into a new directory and write its file manifests.
     pub fn run(&self) -> Result<()> {
         if self.input.metadata()?.is_dir() {
             let source = self.input.canonicalize()?;

@@ -5,7 +5,7 @@ mod footer;
 mod vbmeta;
 
 #[cfg(feature = "avb")]
-pub use command::{Args, run};
+pub use command::{Algorithm, Command, run};
 #[cfg(feature = "dtb")]
 pub use footer::Header as FooterHeader;
 #[cfg(any(feature = "avb", feature = "boot"))]

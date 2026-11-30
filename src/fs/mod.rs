@@ -1,11 +1,18 @@
 #[cfg(feature = "erofs")]
-pub(crate) mod erofs;
+/// Unpack and pack EROFS filesystem images.
+pub mod erofs;
 #[cfg(feature = "ext4")]
-pub(crate) mod ext4;
+/// Unpack and pack ext4 filesystem images.
+pub mod ext4;
 #[cfg(feature = "ramdisk")]
-pub(crate) mod ramdisk;
+/// Unpack and pack CPIO ramdisk archives.
+pub mod ramdisk;
 
 mod metadata_policy;
 #[cfg(any(feature = "erofs", feature = "ext4"))]
 mod workspace;
 mod workspace_host;
+
+pub use metadata_policy::{ExportOptions, MetadataOptions};
+#[cfg(any(feature = "erofs", feature = "ext4"))]
+pub use workspace::PackMetadata;

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
-description = "A feature-selectable Android image kitchen CLI"
+description = "A feature-selectable Android image toolkit for the CLI and Rust applications"
 
 [features]
 default = ["boot", "ramdisk", "sparse", "dtbo", "avb", "payload-pack", "erofs", "ext4", "dtb", "super", "sdat", "dump"]

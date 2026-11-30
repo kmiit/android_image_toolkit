@@ -27,14 +27,8 @@ use super::{
     },
 };
 
-#[derive(clap::Args)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
 #[derive(clap::Subcommand)]
-enum Command {
+pub enum Command {
     /// Extract a raw EROFS image and its filesystem metadata
     Unpack {
         image: PathBuf,
@@ -60,8 +54,8 @@ enum Command {
     },
 }
 
-pub fn run(args: Args) -> Result<()> {
-    match args.command {
+pub fn run(command: Command) -> Result<()> {
+    match command {
         Command::Unpack {
             image,
             workspace,

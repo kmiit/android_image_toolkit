@@ -5,7 +5,8 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use unpayload::{ExtractOptions, LocalFile, Payload};
+pub use unpayload::ExtractOptions;
+use unpayload::{LocalFile, Payload};
 
 use crate::files;
 
@@ -14,14 +15,8 @@ mod ota;
 #[cfg(feature = "payload-pack")]
 mod pack;
 
-#[derive(clap::Args)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
 #[derive(clap::Subcommand)]
-enum Command {
+pub enum Command {
     /// List partitions from a payload.bin, OTA ZIP, or HTTP(S) URL
     List { input: PathBuf },
     /// Extract selected partition images to a new directory
@@ -31,8 +26,11 @@ enum Command {
         /// Partition names. Repeat the option or separate names with commas.
         #[arg(short, long, value_delimiter = ',')]
         partition: Vec<String>,
-        /// Directory of original <partition>.img files for an incremental OTA
-        #[arg(long)]
+        /// Directory containing the original images named `<partition>.img`.
+        #[arg(
+            long,
+            help = "Directory of original <partition>.img files for an incremental OTA"
+        )]
         source_dir: Option<PathBuf>,
         /// Limit the shared worker pool for partitions and operations (defaults to available CPUs)
         #[arg(long)]
@@ -57,8 +55,8 @@ enum Command {
     },
 }
 
-pub fn run(args: Args) -> Result<()> {
-    match args.command {
+pub fn run(command: Command) -> Result<()> {
+    match command {
         #[cfg(feature = "payload-pack")]
         Command::Pack {
             output,

@@ -20,14 +20,8 @@ use rayon::prelude::*;
 
 use crate::files;
 
-#[derive(clap::Args)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
 #[derive(clap::Subcommand)]
-enum Command {
+pub enum Command {
     /// List devices, groups and logical partitions in a super image
     Info {
         image: PathBuf,
@@ -49,8 +43,8 @@ enum Command {
     },
 }
 
-pub fn run(args: Args) -> Result<()> {
-    match args.command {
+pub fn run(command: Command) -> Result<()> {
+    match command {
         Command::Info { image, slot } => {
             let mut input = BufReader::new(files::open(&image)?);
             if metadata_only(&mut input)? {

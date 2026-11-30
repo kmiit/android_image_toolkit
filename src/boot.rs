@@ -20,14 +20,8 @@ use crate::{
 
 const MODERN_PAGE_SIZE: u32 = 4096;
 
-#[derive(clap::Args)]
-pub struct Args {
-    #[command(subcommand)]
-    command: Command,
-}
-
 #[derive(clap::Subcommand)]
-enum Command {
+pub enum Command {
     /// Create an unsigned init_boot v4 image from a ramdisk file
     CreateInitBoot {
         ramdisk: PathBuf,
@@ -61,8 +55,8 @@ enum Command {
     },
 }
 
-pub fn run(args: Args) -> Result<()> {
-    match args.command {
+pub fn run(command: Command) -> Result<()> {
+    match command {
         Command::CreateInitBoot {
             ramdisk,
             image,
