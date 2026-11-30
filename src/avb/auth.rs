@@ -18,7 +18,7 @@ use crate::{files, image::copy_at};
 use super::{
     command::Algorithm,
     footer::{FOOTER_SIZE, Header, VBMETA_HEADER_SIZE},
-    vbmeta::{MAX_VBMETA, Vbmeta, be32, be64, put32, put64, read_at},
+    vbmeta::{FLAGS_OFFSET, MAX_VBMETA, Vbmeta, be32, be64, put32, put64, read_at},
 };
 
 pub(super) struct Image {
@@ -33,6 +33,15 @@ impl Image {
         let mut file = files::open(path)?;
         let len = file.metadata()?.len();
         let footer = Header::read(&mut file, len)?;
+        Self::read(file, len, footer)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub fn from_partition(file: File, len: u64) -> Result<Self> {
+        Self::read(file, len, None)
+    }
+
+    fn read(mut file: File, len: u64, footer: Option<Header>) -> Result<Self> {
         let (offset, limit) = footer.as_ref().map_or((0, len), Header::vbmeta);
         let mut header = [0; VBMETA_HEADER_SIZE];
         read_at(&mut file, offset, &mut header)?;
@@ -56,6 +65,14 @@ impl Image {
 
     pub fn required_version(&self) -> (u32, u32) {
         (be32(self.header(), 4), be32(self.header(), 8))
+    }
+
+    pub fn flags(&self) -> u32 {
+        be32(self.header(), FLAGS_OFFSET)
+    }
+
+    pub fn flags_offset(&self) -> u64 {
+        self.footer.as_ref().map_or(0, |footer| footer.vbmeta().0) + FLAGS_OFFSET as u64
     }
 
     pub fn signed(&self) -> bool {

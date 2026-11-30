@@ -17,6 +17,7 @@ pub(super) const HASHTREE_TAG: u64 = 1;
 pub(super) const DESCRIPTOR_HEADER_SIZE: u64 = 16;
 pub(super) const HASH_FIELDS_SIZE: usize = 116;
 pub(super) const HASHTREE_FIELDS_SIZE: usize = 164;
+pub(super) const FLAGS_OFFSET: usize = 120;
 
 pub struct Footer {
     version_major: u32,
@@ -131,7 +132,7 @@ impl Vbmeta {
             minor: be32(header, 8),
             algorithm: be32(header, 28),
             rollback_index: be64(header, 112),
-            flags: be32(header, 120),
+            flags: be32(header, FLAGS_OFFSET),
             rollback_location: be32(header, 124),
             descriptors_at: offset + aux_at + be64(header, 96),
             descriptors_size: be64(header, 104),

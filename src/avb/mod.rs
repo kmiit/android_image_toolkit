@@ -1,5 +1,8 @@
 #[cfg(feature = "avb")]
 mod command;
+#[cfg(feature = "avb")]
+/// Query and edit Android Verified Boot flags.
+pub mod ctl;
 #[cfg(any(feature = "avb", feature = "boot"))]
 mod descriptor;
 mod footer;

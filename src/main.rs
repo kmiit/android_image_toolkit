@@ -55,6 +55,9 @@ enum Tool {
     #[cfg(feature = "avb")]
     /// Inspect, verify, and sign Android Verified Boot images
     Avb(ToolArgs<ait::avb::Command>),
+    #[cfg(feature = "avb")]
+    /// Query or change the dm-verity and verification flags in VBMeta
+    Avbctl(ait::avb::ctl::Args),
     #[cfg(feature = "payload")]
     /// Inspect and extract Android OTA payloads
     Payload(ToolArgs<ait::payload::Command>),
@@ -110,6 +113,8 @@ fn run() -> anyhow::Result<()> {
         Tool::Sparse(args) => ait::sparse::run(args.command),
         #[cfg(feature = "avb")]
         Tool::Avb(args) => ait::avb::run(args.command),
+        #[cfg(feature = "avb")]
+        Tool::Avbctl(args) => args.run(),
         #[cfg(feature = "payload")]
         Tool::Payload(args) => ait::payload::run(args.command),
         #[cfg(feature = "super")]

@@ -25,6 +25,90 @@ fn succeeds(directory: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn avbctl_edits_both_flags_in_vbmeta_files_and_preserves_other_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut original = [0; 4096];
+    original[..4].copy_from_slice(b"AVB0");
+    original[4..8].copy_from_slice(&1u32.to_be_bytes());
+    original[120..124].copy_from_slice(&0x80u32.to_be_bytes());
+    original[4095] = 0x1f;
+    for image in ["vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img"] {
+        fs::write(dir.join(image), original).unwrap();
+        let output = format!("disabled-{image}");
+        let state = succeeds(
+            dir,
+            &[
+                "avbctl",
+                "--image",
+                image,
+                "set",
+                "--verity",
+                "disabled",
+                "--verification",
+                "disabled",
+                "--output",
+                &output,
+            ],
+        );
+        assert!(state.contains("verity is disabled"));
+        assert!(state.contains("verification is disabled"));
+        let mut expected = original;
+        expected[123] = 0x83;
+        assert_eq!(fs::read(dir.join(&output)).unwrap(), expected);
+        assert_eq!(fs::read(dir.join(image)).unwrap(), original);
+
+        let restored = format!("restored-{image}");
+        let state = succeeds(
+            dir,
+            &[
+                "avbctl",
+                "enable-verification",
+                "--image",
+                &output,
+                "--output",
+                &restored,
+            ],
+        );
+        assert_eq!(state.trim(), "verification is enabled");
+        assert_eq!(
+            succeeds(dir, &["avbctl", "get-verity", "--image", &restored]).trim(),
+            "verity is disabled"
+        );
+        assert!(
+            succeeds(dir, &["avbctl", "status", "--image", &restored])
+                .contains("VBMeta flags: 0x81")
+        );
+        let invalid = ait(
+            dir,
+            &[
+                "avbctl",
+                "enable-verity",
+                "--image",
+                &restored,
+                "--output",
+                image,
+            ],
+        );
+        assert!(!invalid.status.success(), "{invalid:?}");
+        assert_eq!(fs::read(dir.join(image)).unwrap(), original);
+    }
+    let invalid = ait(
+        dir,
+        &[
+            "avbctl",
+            "set",
+            "--image",
+            "vbmeta.img",
+            "--output",
+            "invalid.img",
+        ],
+    );
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(!dir.join("invalid.img").exists());
+}
+
+#[test]
 fn add_hash_footer_round_trips_unaligned_payload_and_checks_ranges() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -117,6 +201,42 @@ fn signs_footer_and_standalone_vbmeta_and_rejects_changed_bytes() {
     assert!(
         succeeds(dir, &["avb", "verify", "boot.img", "--key", "public.pem"])
             .contains("Verified hash for boot")
+    );
+    succeeds(
+        dir,
+        &[
+            "avbctl",
+            "disable-verity",
+            "--image",
+            "boot.img",
+            "--output",
+            "edited.img",
+        ],
+    );
+    let original = fs::read(dir.join("boot.img")).unwrap();
+    let mut expected = original.clone();
+    expected[4096 + 123] = 1;
+    assert_eq!(fs::read(dir.join("edited.img")).unwrap(), expected);
+    assert!(
+        !ait(dir, &["avb", "verify", "edited.img", "--key", "public.pem"])
+            .status
+            .success()
+    );
+    succeeds(
+        dir,
+        &[
+            "avbctl",
+            "enable-verity",
+            "--image",
+            "edited.img",
+            "--output",
+            "restored.img",
+        ],
+    );
+    assert_eq!(fs::read(dir.join("restored.img")).unwrap(), original);
+    succeeds(
+        dir,
+        &["avb", "verify", "restored.img", "--key", "public.pem"],
     );
     assert!(succeeds(dir, &["avb", "info", "boot.img"]).contains("SHA512_RSA2048"));
     succeeds(dir, &["avb", "extract", "unsigned.img", "metadata"]);
