@@ -1,7 +1,8 @@
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -9,7 +10,9 @@ use anyhow::{Context, Result, ensure};
 use crate::{files, image::copy_at};
 
 use super::{
+    auth::Image,
     command::{Algorithm, open_image},
+    descriptor::{Descriptor, read_next},
     footer::{FOOTER_MAGIC, FOOTER_SIZE, VBMETA_HEADER_SIZE, VBMETA_MAGIC},
     vbmeta::{
         DESCRIPTOR_HEADER_SIZE, HASH_FIELDS_SIZE, HASH_TAG, HASHTREE_FIELDS_SIZE, HASHTREE_TAG,
@@ -19,6 +22,68 @@ use super::{
 };
 
 const IMAGE_BLOCK: u64 = 4096;
+
+/// Compose unsigned standalone VBMeta using descriptors from partition images or existing VBMeta.
+pub fn make_vbmeta_image(
+    output: &Path,
+    images: &[PathBuf],
+    rollback_index: u64,
+    rollback_location: u32,
+) -> Result<()> {
+    ensure!(
+        !images.is_empty(),
+        "at least one AVB descriptor source is required"
+    );
+    let mut required_minor = if rollback_location == 0 { 0 } else { 2 };
+    let mut descriptors = Vec::new();
+    let mut partitions = BTreeMap::new();
+    let mut partition_bytes = 0;
+    for path in images {
+        let image = Image::open(path)
+            .with_context(|| format!("read AVB metadata from {}", path.display()))?;
+        let (major, minor) = image.required_version();
+        ensure!(
+            major == 1,
+            "unsupported libavb major version {major} in {}",
+            path.display()
+        );
+        required_minor = required_minor.max(minor);
+        let mut remaining = image.descriptors();
+        while !remaining.is_empty() {
+            let start = remaining;
+            let descriptor = read_next(&mut remaining)
+                .with_context(|| format!("read descriptors from {}", path.display()))?;
+            let bytes = &start[..start.len() - remaining.len()];
+            let partition = match descriptor {
+                Descriptor::Hash(hash) => Some(("hash", hash.partition)),
+                Descriptor::Hashtree(tree) => Some(("hashtree", tree.hash.partition)),
+                Descriptor::Chain { partition, .. } => Some(("chain", partition)),
+                _ => None,
+            };
+            if let Some((kind, name)) = partition {
+                // AOSP keeps the last descriptor for each combination of type and partition.
+                partition_bytes += bytes.len();
+                if let Some(previous) = partitions.insert((kind, name.to_owned()), bytes.to_vec()) {
+                    partition_bytes -= previous.len();
+                }
+            } else {
+                descriptors.extend_from_slice(bytes);
+            }
+            ensure!(
+                VBMETA_HEADER_SIZE + descriptors.len() + partition_bytes <= MAX_VBMETA as usize,
+                "descriptors exceed the VBMeta size limit"
+            );
+        }
+    }
+    for bytes in partitions.into_values() {
+        descriptors.extend_from_slice(&bytes);
+    }
+    let mut vbmeta = unsigned_vbmeta(&descriptors)?;
+    put32(&mut vbmeta, 8, required_minor);
+    put64(&mut vbmeta, 112, rollback_index);
+    put32(&mut vbmeta, 124, rollback_location);
+    files::write(output, |output| Ok(output.write_all(&vbmeta)?))
+}
 
 /// Append an AVB hash footer with unsigned metadata to a raw partition image.
 pub fn add_hash_footer(

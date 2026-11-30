@@ -142,6 +142,14 @@ ait erofs pack system-work system-new.img --lz4hc
 
 `boot repack` 默认生成无签名镜像。原始载荷逐字节匹配时，可用 `--preserve-avb <原镜像>` 复制原 AVB 数据。`avb add-hash-footer` 和 `avb add-hashtree-footer` 为 raw 分区镜像生成无签名 VBMeta，可继续用 `avb sign` 添加 RSA 签名。Hashtree 生成支持 SHA-256、SHA-512 以及 4096 至 65536 字节的二次幂块大小，FEC 字段为零。
 
+`avb make-vbmeta-image` 可从带 AVB footer 的分区镜像或现有 VBMeta 合成独立的 `vbmeta.img`。同分区的同类型描述符采用最后一份。
+
+```sh
+ait avb make-vbmeta-image vbmeta.unsigned.img -i boot.img -i system.img
+ait avb sign vbmeta.unsigned.img vbmeta.img --key avb.pem
+ait avb verify vbmeta.img --key avb.pem
+```
+
 ```sh
 ait avb add-hash-footer boot-new.img boot-unsigned.img --partition-name boot
 ait avb sign boot-unsigned.img boot-signed.img --key private.pem

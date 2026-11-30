@@ -290,6 +290,85 @@ fn generates_hashtree_footers_for_one_block_and_multiple_levels() {
     assert!(!dir.join("too-small.img").exists());
 }
 
+#[test]
+fn composes_standalone_vbmeta_and_keeps_the_last_partition_descriptor() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    for (input, output, data) in [
+        ("old.raw", "old-boot.img", &b"old boot"[..]),
+        ("boot.raw", "boot.img", &b"new boot image"[..]),
+    ] {
+        fs::write(dir.join(input), data).unwrap();
+        succeeds(
+            dir,
+            &[
+                "avb",
+                "add-hash-footer",
+                input,
+                output,
+                "--partition-name",
+                "boot",
+                "--salt",
+                "ab",
+            ],
+        );
+    }
+    fs::write(dir.join("system.raw"), [0x83; 12288]).unwrap();
+    succeeds(
+        dir,
+        &[
+            "avb",
+            "add-hashtree-footer",
+            "system.raw",
+            "system.img",
+            "--partition-name",
+            "system",
+            "--salt",
+            "bc",
+        ],
+    );
+    succeeds(
+        dir,
+        &[
+            "avb",
+            "make-vbmeta-image",
+            "first.img",
+            "-i",
+            "old-boot.img",
+            "--rollback-index-location",
+            "3",
+        ],
+    );
+    succeeds(
+        dir,
+        &[
+            "avb",
+            "make-vbmeta-image",
+            "vbmeta.img",
+            "-i",
+            "first.img",
+            "--include-descriptors-from-image",
+            "boot.img",
+            "-i",
+            "system.img",
+            "--rollback-index",
+            "123",
+        ],
+    );
+    let info = succeeds(dir, &["avb", "info", "vbmeta.img"]);
+    assert!(info.contains("Minimum libavb version: 1.2"));
+    assert!(info.contains("Rollback index: 123, location 0"));
+    assert_eq!(
+        info.matches("Hash descriptor: partition \"boot\"").count(),
+        1
+    );
+    assert!(info.contains("Hash descriptor: partition \"boot\", 14 bytes"));
+    assert!(info.contains("Hashtree descriptor: partition \"system\""));
+    let verification = succeeds(dir, &["avb", "verify", "vbmeta.img"]);
+    assert!(verification.contains("Verified hash for boot"));
+    assert!(verification.contains("Verified hashtree for system"));
+}
+
 #[cfg(feature = "boot")]
 #[test]
 fn preserve_avb_copies_original_only_when_rebuilt_boot_payload_matches() {

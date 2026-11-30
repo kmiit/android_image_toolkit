@@ -52,16 +52,18 @@ pub(super) enum Descriptor<'a> {
 pub(super) fn parse(mut bytes: &[u8]) -> Result<Vec<Descriptor<'_>>> {
     let mut descriptors = Vec::new();
     while !bytes.is_empty() {
-        let header = take(&mut bytes, DESCRIPTOR_HEADER_SIZE)?;
-        let tag = be64(header, 0);
-        let size = be64(header, 8);
-        ensure!(size.is_multiple_of(8), "unaligned AVB descriptor");
-        let body = take(&mut bytes, size)?;
-        descriptors.push(
-            Descriptor::read(tag, body).with_context(|| format!("parse AVB descriptor {tag}"))?,
-        );
+        descriptors.push(read_next(&mut bytes)?);
     }
     Ok(descriptors)
+}
+
+pub(super) fn read_next<'a>(bytes: &mut &'a [u8]) -> Result<Descriptor<'a>> {
+    let header = take(bytes, DESCRIPTOR_HEADER_SIZE)?;
+    let tag = be64(header, 0);
+    let size = be64(header, 8);
+    ensure!(size.is_multiple_of(8), "unaligned AVB descriptor");
+    let body = take(bytes, size)?;
+    Descriptor::read(tag, body).with_context(|| format!("parse AVB descriptor {tag}"))
 }
 
 impl<'a> Descriptor<'a> {

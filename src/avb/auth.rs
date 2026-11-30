@@ -54,6 +54,10 @@ impl Image {
         field(self.auxiliary(), self.header(), 96)
     }
 
+    pub fn required_version(&self) -> (u32, u32) {
+        (be32(self.header(), 4), be32(self.header(), 8))
+    }
+
     pub fn signed(&self) -> bool {
         be32(self.header(), 28) != 0
     }

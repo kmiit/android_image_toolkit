@@ -17,7 +17,7 @@ pub use command::{Algorithm, Command, run};
 #[cfg(feature = "dtb")]
 pub use footer::Header as FooterHeader;
 #[cfg(feature = "avb")]
-pub use generate::{add_hash_footer, add_hashtree_footer};
+pub use generate::{add_hash_footer, add_hashtree_footer, make_vbmeta_image};
 #[cfg(any(feature = "avb", feature = "boot"))]
 pub use vbmeta::Footer;
 #[cfg(feature = "avb")]

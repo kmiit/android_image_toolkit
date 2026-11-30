@@ -11,7 +11,7 @@ use crate::{files, image::copy_at};
 use super::{
     Footer,
     footer::VBMETA_MAGIC,
-    generate::{add_hash_footer, add_hashtree_footer},
+    generate::{add_hash_footer, add_hashtree_footer, make_vbmeta_image},
     vbmeta::Vbmeta,
 };
 
@@ -75,6 +75,17 @@ pub enum Command {
         /// Size of the dm-verity data and hash blocks
         #[arg(long, default_value_t = 4096)]
         block_size: u32,
+    },
+    /// Compose unsigned standalone VBMeta from descriptors in existing images
+    MakeVbmetaImage {
+        output: PathBuf,
+        /// Raw partition image with an AVB footer, or standalone VBMeta (repeatable)
+        #[arg(short = 'i', long = "include-descriptors-from-image", required = true)]
+        images: Vec<PathBuf>,
+        #[arg(long, default_value_t = 0)]
+        rollback_index: u64,
+        #[arg(long, default_value_t = 0)]
+        rollback_index_location: u32,
     },
 }
 
@@ -169,6 +180,12 @@ pub fn run(command: Command) -> Result<()> {
             salt.as_deref(),
             block_size,
         ),
+        Command::MakeVbmetaImage {
+            output,
+            images,
+            rollback_index,
+            rollback_index_location,
+        } => make_vbmeta_image(&output, &images, rollback_index, rollback_index_location),
     }
 }
 
