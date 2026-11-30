@@ -6,24 +6,28 @@ use std::{
 
 use anyhow::{Result, ensure};
 use crc32fast::Hasher;
-use lp_sparse::{
-    format::{
-        CHUNK_HEADER_SIZE, CHUNK_TYPE_CRC32 as CRC, CHUNK_TYPE_DONT_CARE as HOLE,
-        CHUNK_TYPE_FILL as FILL, CHUNK_TYPE_RAW as RAW, ChunkHeaderRaw, SPARSE_HEADER_MAGIC,
-        SPARSE_HEADER_MAJOR_VERSION, SPARSE_HEADER_SIZE, SparseHeaderRaw,
-    },
-    writer::encode_raw_to_sparse,
+use lp_sparse::format::{
+    CHUNK_HEADER_SIZE, CHUNK_TYPE_CRC32 as CRC, CHUNK_TYPE_DONT_CARE as HOLE,
+    CHUNK_TYPE_FILL as FILL, CHUNK_TYPE_RAW as RAW, ChunkHeaderRaw, SPARSE_HEADER_MAGIC,
+    SPARSE_HEADER_MAJOR_VERSION, SPARSE_HEADER_SIZE, SparseHeaderRaw,
 };
 use zerocopy::FromBytes;
 
 use crate::files;
 
+#[cfg(feature = "sparse")]
 #[derive(clap::Subcommand)]
 pub enum Command {
     /// Inspect chunks and validate any embedded checksums
     Info { image: PathBuf },
     /// Expand a sparse image into a raw file
     ToRaw { image: PathBuf, output: PathBuf },
+    /// Merge split sparse images into one raw file, in the supplied order
+    Merge {
+        output: PathBuf,
+        #[arg(required = true, num_args = 2..)]
+        images: Vec<PathBuf>,
+    },
     /// Encode a block-aligned raw image using raw and fill chunks
     FromRaw {
         image: PathBuf,
@@ -36,6 +40,7 @@ pub enum Command {
     },
 }
 
+#[cfg(feature = "sparse")]
 pub fn run(command: Command) -> Result<()> {
     match command {
         Command::Info { image } => {
@@ -56,6 +61,7 @@ pub fn run(command: Command) -> Result<()> {
             Ok(())
         }
         Command::ToRaw { image, output } => to_raw(&image, &output),
+        Command::Merge { output, images } => merge(&images, &output),
         Command::FromRaw {
             image,
             output,
@@ -65,14 +71,56 @@ pub fn run(command: Command) -> Result<()> {
     }
 }
 
+#[cfg(feature = "sparse")]
 pub fn to_raw(image: &Path, output: &Path) -> Result<()> {
+    super::require_complete_sparse(image)?;
     files::write(output, |output| scan(image, Some(output)).map(|_| ()))
+}
+
+/// Expand split sparse images into one raw file. Later chunks replace earlier
+/// data at the same offset, while DONT_CARE chunks leave earlier data intact.
+pub fn merge(images: &[PathBuf], output: &Path) -> Result<()> {
+    ensure!(
+        images.len() >= 2,
+        "at least two sparse fragments are required"
+    );
+    if images
+        .iter()
+        .any(|path| super::sparse_fragment(path).is_some())
+    {
+        let first = super::sparse_fragment(&images[0]).map(|(name, _)| name);
+        for (position, path) in images.iter().enumerate() {
+            ensure!(
+                super::sparse_fragment(path).is_some_and(|(name, index)| {
+                    Some(name) == first && index.parse::<usize>() == Ok(position)
+                }),
+                "expected a fragment of the same image with index {position}, got {}",
+                path.display()
+            );
+        }
+    }
+    files::write(output, |output| {
+        let mut dimensions = None;
+        for image in images {
+            output.rewind()?;
+            let summary = scan(image, Some(output))?;
+            let current = (summary.block_size, summary.total_blocks);
+            ensure!(
+                *dimensions.get_or_insert(current) == current,
+                "sparse fragment dimensions differ in {}",
+                image.display()
+            );
+        }
+        Ok(())
+    })
 }
 
 struct Summary {
     block_size: u32,
     total_blocks: u32,
+    #[cfg_attr(not(feature = "sparse"), allow(dead_code))]
     checksum: u32,
+    #[cfg_attr(not(feature = "sparse"), allow(dead_code))]
     counts: [u32; 4],
 }
 
@@ -229,6 +277,7 @@ fn write_fill(file: &mut File, packet: &mut [u8], word: &[u8; 4], mut size: u64)
     Ok(())
 }
 
+#[cfg(feature = "sparse")]
 fn encode(path: &Path, output: &mut File, block_size: u32, crc: bool) -> Result<()> {
     ensure!(
         (4..=1024 * 1024).contains(&block_size) && block_size.is_multiple_of(4),
@@ -244,6 +293,6 @@ fn encode(path: &Path, output: &mut File, block_size: u32, crc: bool) -> Result<
         usize::try_from(size).is_ok(),
         "raw input exceeds the host's address width"
     );
-    encode_raw_to_sparse(&mut input, output, block_size, crc)?;
+    lp_sparse::writer::encode_raw_to_sparse(&mut input, output, block_size, crc)?;
     Ok(())
 }

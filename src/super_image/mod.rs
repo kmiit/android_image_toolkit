@@ -75,6 +75,7 @@ pub enum Command {
 pub fn run(command: Command) -> Result<()> {
     match command {
         Command::Info { image, slot } => {
+            crate::block::require_complete_sparse(&image)?;
             let mut input = BufReader::new(files::open(&image)?);
             if metadata_only(&mut input)? {
                 return info(&read_metadata(&image, slot)?);
@@ -114,6 +115,7 @@ pub fn unpack(
     partitions: &[String],
     threads: Option<NonZeroUsize>,
 ) -> Result<()> {
+    crate::block::require_complete_sparse(image)?;
     let mut input = BufReader::new(files::open(image)?);
     ensure!(
         !metadata_only(&mut input)?,
@@ -244,6 +246,7 @@ fn read_metadata_copy(
 }
 
 fn read_template(path: &Path, slot: u32) -> Result<(LpMetadata, bool)> {
+    crate::block::require_complete_sparse(path)?;
     let mut input = BufReader::new(files::open(path)?);
     if metadata_only(&mut input)? {
         let metadata = liblp::read_from_image_file(path)?;

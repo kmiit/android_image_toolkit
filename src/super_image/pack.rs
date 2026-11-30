@@ -269,6 +269,7 @@ fn write_image(
 }
 
 fn image_size(path: &Path, block_size: u32) -> Result<u64> {
+    crate::block::require_complete_sparse(path)?;
     let mut input = BufReader::new(files::open(path)?);
     let size = input.get_ref().metadata()?.len();
     if is_sparse_image(&mut input)? {

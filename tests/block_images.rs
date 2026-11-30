@@ -14,6 +14,91 @@ fn ait(directory: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+#[cfg(all(feature = "super", feature = "dump"))]
+#[test]
+fn dump_merges_sparse_super_fragments_and_rejects_incomplete_sets() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let vendor = [0x96; 8192];
+    fs::write(root.join("vendor.img"), vendor).unwrap();
+    let packed = ait(
+        root,
+        &[
+            "super",
+            "pack",
+            "super.img",
+            "--device-size",
+            "4194304",
+            "-p",
+            "vendor=vendor.img",
+        ],
+    );
+    assert!(packed.status.success(), "{packed:?}");
+    let mut raw = fs::read(root.join("super.img")).unwrap();
+    raw.resize(4194304, 0);
+    let split = 1024 * 1024;
+    assert!(
+        raw[split..]
+            .windows(vendor.len())
+            .any(|window| window == vendor)
+    );
+    fs::create_dir(root.join("fragments")).unwrap();
+    let first = "fragments/super.img_sparsechunk.0";
+    let second = "fragments/super.img_sparsechunk.1";
+    for (path, offset, bytes) in [(first, 0, &raw[..split]), (second, split, &raw[split..])] {
+        let mut sparse = lp_sparse::SparseBuilder::new(4096, raw.len() as u64).unwrap();
+        sparse
+            .add_data((offset / 4096) as u64, bytes.to_vec())
+            .unwrap();
+        sparse
+            .write_sparse(&mut fs::File::create(root.join(path)).unwrap(), true)
+            .unwrap();
+    }
+
+    let direct = ait(root, &["super", "extract", first, "partial"]);
+    assert!(!direct.status.success(), "{direct:?}");
+    assert!(!root.join("partial").exists());
+    let dumped = ait(root, &["dump", "fragments", "out"]);
+    assert!(dumped.status.success(), "{dumped:?}");
+    assert_eq!(
+        fs::read(root.join("out/super.img.dump/vendor.img")).unwrap(),
+        vendor
+    );
+    assert!(root.join("out/super.img_sparsechunk.0").is_file());
+    assert!(root.join("out/super.img_sparsechunk.1").is_file());
+    #[cfg(feature = "sparse")]
+    {
+        let merged = ait(root, &["sparse", "merge", "joined.img", first, second]);
+        assert!(merged.status.success(), "{merged:?}");
+        assert_eq!(fs::read(root.join("joined.img")).unwrap(), raw);
+        let reversed = ait(root, &["sparse", "merge", "wrong.img", second, first]);
+        assert!(!reversed.status.success(), "{reversed:?}");
+        assert!(!root.join("wrong.img").exists());
+        let sparse = lp_sparse::SparseBuilder::new(4096, 8192).unwrap();
+        sparse
+            .write_sparse(
+                &mut fs::File::create(root.join("different.simg")).unwrap(),
+                false,
+            )
+            .unwrap();
+        fs::copy(root.join(first), root.join("first.simg")).unwrap();
+        let different = ait(
+            root,
+            &["sparse", "merge", "bad.img", "first.simg", "different.simg"],
+        );
+        assert!(!different.status.success(), "{different:?}");
+        assert!(!root.join("bad.img").exists());
+    }
+    fs::rename(
+        root.join(second),
+        root.join("fragments/super.img_sparsechunk.2"),
+    )
+    .unwrap();
+    let incomplete = ait(root, &["dump", "fragments", "incomplete"]);
+    assert!(!incomplete.status.success(), "{incomplete:?}");
+    assert!(!root.join("incomplete").exists());
+}
+
 #[cfg(feature = "super")]
 #[test]
 fn super_packs_raw_and_sparse_with_group_limits_and_three_metadata_slots() {

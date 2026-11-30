@@ -116,6 +116,8 @@ impl Args {
                 self.scan(directory, 0, false)
             })?;
         } else {
+            #[cfg(any(feature = "sparse", feature = "super"))]
+            crate::block::require_complete_sparse(&self.input)?;
             let kind = identify(&self.input, true)?
                 .with_context(|| format!("unsupported firmware input {}", self.input.display()))?;
             self.expand(&self.input, &self.directory, kind, 0)?;
@@ -204,9 +206,25 @@ impl Args {
             // Collect the original entries before creating any nested workspaces.
             let mut entries = fs::read_dir(&directory)?.collect::<io::Result<Vec<_>>>()?;
             entries.sort_by_key(|entry| entry.file_name());
+            #[cfg(any(feature = "sparse", feature = "super"))]
+            let mut fragments = std::collections::BTreeMap::<String, Vec<(usize, PathBuf)>>::new();
             for entry in entries {
                 let kind = entry.file_type()?;
                 let path = entry.path();
+                #[cfg(any(feature = "sparse", feature = "super"))]
+                if !boot_parts
+                    && kind.is_file()
+                    && let Some((image, index)) = crate::block::sparse_fragment(&path)
+                {
+                    let index = index
+                        .parse()
+                        .context("sparse fragment index is too large")?;
+                    fragments
+                        .entry(image.to_owned())
+                        .or_default()
+                        .push((index, path));
+                    continue;
+                }
                 if kind.is_dir() {
                     directories.push(path);
                 } else if kind.is_file()
@@ -228,6 +246,29 @@ impl Args {
                     name.push(".dump");
                     self.expand(&path, &directory.join(name), kind, layer)
                         .with_context(|| format!("dump {}", path.display()))?;
+                }
+            }
+            #[cfg(any(feature = "sparse", feature = "super"))]
+            for (image, mut parts) in fragments {
+                parts.sort_by_key(|(index, _)| *index);
+                let parts: Vec<_> = parts.into_iter().map(|(_, path)| path).collect();
+                let merged = tempfile::tempdir_in(&directory)?;
+                let name = format!("{image}.img");
+                let raw = merged.path().join(&name);
+                let output = directory.join(if directory.join(&name).try_exists()? {
+                    format!("{name}.merged.dump")
+                } else {
+                    format!("{name}.dump")
+                });
+                crate::block::sparse::merge(&parts, &raw)
+                    .with_context(|| format!("merge split sparse image {name}"))?;
+                if let Some(kind) = identify(&raw, false)? {
+                    self.expand(&raw, &output, kind, layer)?;
+                } else {
+                    files::directory(&output, |output| {
+                        fs::rename(&raw, output.join(name))?;
+                        Ok(())
+                    })?;
                 }
             }
         }

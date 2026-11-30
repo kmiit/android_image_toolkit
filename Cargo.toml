@@ -19,7 +19,7 @@ erofs = ["dep:crc32c", "dep:pcre2", "dep:rayon", "dep:rust-fs-erofs", "dep:rust-
 ext4 = ["dep:pcre2", "dep:rust-fs-ext4", "dep:serde", "dep:serde_json", "dep:tempfile"]
 payload = ["dep:unpayload"]
 payload-pack = ["payload", "dep:base64", "dep:lzma-rust2", "dep:prost", "dep:sha2", "dep:tempfile", "dep:zip"]
-super = ["dep:liblp-rs", "dep:lp-sparse-rs", "dep:rayon", "dep:tempfile"]
+super = ["dep:crc32fast", "dep:liblp-rs", "dep:lp-sparse-rs", "dep:rayon", "dep:tempfile", "dep:zerocopy"]
 sdat = ["dep:brotli", "dep:lzma-rust2", "dep:tempfile"]
 
 [dependencies]

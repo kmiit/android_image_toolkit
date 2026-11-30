@@ -62,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `boot` | `boot` | 解包和重打包 boot、recovery、vendor_boot、init_boot，创建 init_boot v4 |
 | `ramdisk` | `ramdisk` | 解包和打包 CPIO ramdisk，含压缩及 Android 文件元数据 |
 | `compression` | `compression` | gzip、LZ4 frame、Android legacy LZ4、XZ、Brotli 压缩和解压 |
-| `sparse` | `sparse` | Android sparse 与 raw 双向转换 |
+| `sparse` | `sparse` | Android sparse 与 raw 双向转换，合并 sparse 分片 |
 | `dtb` | `dtb`（别名 `dtbo`） | 裸或拼接的 DTB、Android DT 表、DTS 编译、反编译及 overlay 合并 |
 | `avb` | `avb` | 检查、提取、校验和签名 AVB footer 与 VBMeta，生成 hash footer |
 | `payload`、`payload-pack` | `payload` | 从本地或远程全量、增量 OTA 提取分区。启用 `payload-pack` 可生成未签名 payload 或 A/B OTA ZIP |
@@ -83,6 +83,8 @@ ait dump extracted-rom/images image-dump
 ```
 
 `dump` 支持 ZIP、TAR（含 `.tar.md5`）、OTA payload、super 及已启用的镜像格式。它保留原始文件，并将嵌套镜像展开到对应的 `<文件名>.dump/`。boot 内核保存在 `boot.img.dump/kernel`，内核模块随分区或 ramdisk 的目录树导出。启用 `dtb` 时，独立设备树会导出成同名的 `dtb/01_dtbdump_<model>.dtb` 和 `dts/01_dtbdump_<model>.dts`。导出的 DTB 按 FDT 头记录的长度截取，省略尾部填充和 AVB 数据。
+
+目录或归档中的 `super.img_sparsechunk.N` 和 `system.img.sparsechunk.N` 会按数字顺序合并，编号需要从 0 开始且连续。也可以用 `ait sparse merge super.img super.img_sparsechunk.0 super.img_sparsechunk.1` 显式生成 raw 镜像。
 
 内核段中匹配到的附加 FDT 写入对应的 `kernel.dump/dtb/` 和 `kernel.dump/dts/`。`all_files.txt` 记录导出路径，`all_files.sha256` 记录普通文件的校验值。同名文件已存在时，清单写入 `.ait-manifests/` 或带编号的目录。
 

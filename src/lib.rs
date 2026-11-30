@@ -7,7 +7,7 @@
 #[cfg(any(feature = "avb", feature = "boot", feature = "dtb"))]
 /// Inspect and modify Android Verified Boot metadata.
 pub mod avb;
-#[cfg(any(feature = "sdat", feature = "sparse"))]
+#[cfg(any(feature = "sdat", feature = "sparse", feature = "super"))]
 mod block;
 #[cfg(feature = "boot")]
 /// Unpack and repack Android boot images.
