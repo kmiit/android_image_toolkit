@@ -220,6 +220,76 @@ fn verifies_hashtree_data_and_rejects_changed_tree_blocks() {
     assert!(!ait(dir, &["avb", "verify", "vbmeta.img"]).status.success());
 }
 
+#[test]
+fn generates_hashtree_footers_for_one_block_and_multiple_levels() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let payload = vec![0x82; 513 * 1024 + 19];
+    fs::write(dir.join("raw.img"), &payload).unwrap();
+    succeeds(
+        dir,
+        &[
+            "avb",
+            "add-hashtree-footer",
+            "raw.img",
+            "system.img",
+            "--partition-name",
+            "system",
+            "--hash-algorithm",
+            "sha512",
+            "--salt",
+            "cafe",
+        ],
+    );
+    assert!(succeeds(dir, &["avb", "info", "system.img"]).contains("16384 bytes at 0x81000"));
+    assert!(
+        succeeds(dir, &["avb", "verify", "system.img"]).contains("Verified hashtree for system")
+    );
+    succeeds(dir, &["avb", "strip", "system.img", "stripped.img"]);
+    assert_eq!(fs::read(dir.join("stripped.img")).unwrap(), payload);
+
+    let mut corrupted = fs::read(dir.join("system.img")).unwrap();
+    corrupted[0x81000] ^= 1;
+    fs::write(dir.join("corrupted.img"), corrupted).unwrap();
+    let invalid = ait(dir, &["avb", "verify", "corrupted.img"]);
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("dm-verity tree block mismatch"));
+
+    fs::write(dir.join("small.img"), [0x25; 2048]).unwrap();
+    succeeds(
+        dir,
+        &[
+            "avb",
+            "add-hashtree-footer",
+            "small.img",
+            "vendor.img",
+            "--partition-name",
+            "vendor",
+            "--block-size",
+            "16384",
+            "--salt",
+            "",
+        ],
+    );
+    assert!(succeeds(dir, &["avb", "info", "vendor.img"]).contains("Tree: 0 bytes at 0x4000"));
+    succeeds(dir, &["avb", "verify", "vendor.img"]);
+    let too_small = ait(
+        dir,
+        &[
+            "avb",
+            "add-hashtree-footer",
+            "raw.img",
+            "too-small.img",
+            "--partition-name",
+            "system",
+            "--partition-size",
+            "4096",
+        ],
+    );
+    assert!(!too_small.status.success(), "{too_small:?}");
+    assert!(!dir.join("too-small.img").exists());
+}
+
 #[cfg(feature = "boot")]
 #[test]
 fn preserve_avb_copies_original_only_when_rebuilt_boot_payload_matches() {

@@ -16,9 +16,9 @@ use sha2::{Digest, Sha256, Sha512};
 use crate::{files, image::copy_at};
 
 use super::{
-    command::{Algorithm, put32, put64},
+    command::Algorithm,
     footer::{FOOTER_SIZE, Header, VBMETA_HEADER_SIZE},
-    vbmeta::{MAX_VBMETA, Vbmeta, be32, be64, read_at},
+    vbmeta::{MAX_VBMETA, Vbmeta, be32, be64, put32, put64, read_at},
 };
 
 pub(super) struct Image {

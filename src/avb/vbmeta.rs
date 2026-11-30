@@ -13,8 +13,10 @@ use super::footer::{self, FOOTER_SIZE, VBMETA_HEADER_SIZE, VBMETA_MAGIC};
 
 pub(super) const MAX_VBMETA: u64 = 64 * 1024;
 pub(super) const HASH_TAG: u64 = 2;
+pub(super) const HASHTREE_TAG: u64 = 1;
 pub(super) const DESCRIPTOR_HEADER_SIZE: u64 = 16;
 pub(super) const HASH_FIELDS_SIZE: usize = 116;
+pub(super) const HASHTREE_FIELDS_SIZE: usize = 164;
 
 pub struct Footer {
     version_major: u32,
@@ -199,4 +201,14 @@ pub(super) fn be32(bytes: &[u8], at: usize) -> u32 {
 
 pub(super) fn be64(bytes: &[u8], at: usize) -> u64 {
     u64::from_be_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+#[cfg(feature = "avb")]
+pub(super) fn put32(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+}
+
+#[cfg(feature = "avb")]
+pub(super) fn put64(bytes: &mut [u8], at: usize, value: u64) {
+    bytes[at..at + 8].copy_from_slice(&value.to_be_bytes());
 }

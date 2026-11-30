@@ -1,6 +1,9 @@
 use anyhow::{Context, Result, ensure};
 
-use super::vbmeta::{DESCRIPTOR_HEADER_SIZE, HASH_FIELDS_SIZE, HASH_TAG, be32, be64, cstr, hex};
+use super::vbmeta::{
+    DESCRIPTOR_HEADER_SIZE, HASH_FIELDS_SIZE, HASH_TAG, HASHTREE_FIELDS_SIZE, HASHTREE_TAG, be32,
+    be64, cstr, hex,
+};
 
 pub(super) struct Hash<'a> {
     pub image_size: u64,
@@ -70,8 +73,8 @@ impl<'a> Descriptor<'a> {
                 let value = take_terminated(&mut body, be64(fixed, 8))?;
                 Ok(Self::Property { key, value })
             }
-            1 => {
-                let fixed = take(&mut body, 164)?;
+            HASHTREE_TAG => {
+                let fixed = take(&mut body, HASHTREE_FIELDS_SIZE as u64)?;
                 let hash = read_hash(
                     body,
                     be64(fixed, 4),

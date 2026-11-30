@@ -4,15 +4,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, ensure};
-use sha1::Sha1;
-use sha2::{Digest, Sha256, Sha512};
-
 use crate::{files, image::check_range};
+use anyhow::{Context, Result, ensure};
 
 use super::{
     auth::{Image, expected_key},
     descriptor::{Descriptor, Hash, Hashtree, parse},
+    verity::{DigestState, Layout},
 };
 
 pub(super) fn verify(image: &Path, key: Option<&Path>, partitions: Option<&Path>) -> Result<()> {
@@ -148,14 +146,11 @@ fn verify_tree(path: &Path, descriptor: &Hashtree<'_>) -> Result<()> {
     );
     let data_block = u64::from(descriptor.data_block_size);
     let hash_block = u64::from(descriptor.hash_block_size);
-    let digest_size = DigestState::new(hash.algorithm, hash.salt)?
-        .finalize()
-        .len();
+    let digest = DigestState::new(hash.algorithm, hash.salt)?;
     ensure!(
-        hash.digest.len() == digest_size,
+        hash.digest.len() == digest.size(),
         "invalid or persistent root digest"
     );
-    let stride = digest_size.next_power_of_two();
     ensure!(
         data_block.is_power_of_two()
             && (512..=65536).contains(&data_block)
@@ -189,25 +184,11 @@ fn verify_tree(path: &Path, descriptor: &Hashtree<'_>) -> Result<()> {
         )?;
     }
 
-    let slots = hash_block / stride as u64;
-    let mut sizes = Vec::new();
-    let mut source_size = hash.image_size;
-    let mut source_block = data_block;
-    let mut remaining = descriptor.tree_size;
-    while source_size > source_block {
-        let size = source_size
-            .div_ceil(source_block)
-            .div_ceil(slots)
-            .checked_mul(hash_block)
-            .context("dm-verity tree size overflow")?;
-        remaining = remaining
-            .checked_sub(size)
-            .context("dm-verity tree is too small")?;
-        sizes.push((remaining, size));
-        source_size = size;
-        source_block = hash_block;
-    }
-    ensure!(remaining == 0, "dm-verity tree size mismatch");
+    let layout = Layout::new(hash.image_size, data_block, hash_block, digest.stride())?;
+    ensure!(
+        layout.size == descriptor.tree_size,
+        "dm-verity tree size mismatch"
+    );
 
     let mut source = BufReader::with_capacity(128 * 1024, file);
     let mut stored = BufReader::with_capacity(128 * 1024, files::open(path)?);
@@ -217,22 +198,13 @@ fn verify_tree(path: &Path, descriptor: &Hashtree<'_>) -> Result<()> {
     let mut expected = vec![0; hash_block as usize];
     let mut actual = vec![0; hash_block as usize];
 
-    for (offset, size) in sizes {
+    for (offset, size) in layout.levels {
         let level_at = descriptor.tree_offset + offset;
         source.seek(SeekFrom::Start(source_at))?;
         stored.seek(SeekFrom::Start(level_at))?;
-        let mut start = 0;
+        let mut remaining = source_size;
         for _ in 0..size / hash_block {
-            expected.fill(0);
-            for entry in expected.chunks_exact_mut(stride) {
-                if start == source_size {
-                    break;
-                }
-                source.read_exact(&mut block)?;
-                let digest = hash_block_digest(hash, &block)?;
-                entry[..digest_size].copy_from_slice(&digest);
-                start += block.len() as u64;
-            }
+            digest.build_block(&mut source, &mut remaining, &mut block, &mut expected)?;
             stored.read_exact(&mut actual)?;
             ensure!(actual == expected, "dm-verity tree block mismatch");
         }
@@ -242,48 +214,8 @@ fn verify_tree(path: &Path, descriptor: &Hashtree<'_>) -> Result<()> {
     }
     source.seek(SeekFrom::Start(source_at))?;
     source.read_exact(&mut block)?;
-    ensure!(
-        hash_block_digest(hash, &block)? == hash.digest,
-        "dm-verity root digest mismatch"
-    );
+    let calculated = &mut expected[..digest.size()];
+    digest.hash_block(&block, calculated);
+    ensure!(calculated == hash.digest, "dm-verity root digest mismatch");
     Ok(())
-}
-
-fn hash_block_digest(descriptor: &Hash<'_>, bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut hash = DigestState::new(descriptor.algorithm, descriptor.salt)?;
-    hash.update(bytes);
-    Ok(hash.finalize())
-}
-
-enum DigestState {
-    Sha1(Sha1),
-    Sha256(Sha256),
-    Sha512(Sha512),
-}
-
-impl DigestState {
-    fn new(name: &str, salt: &[u8]) -> Result<Self> {
-        Ok(match name {
-            "sha1" => Self::Sha1(Sha1::new().chain_update(salt)),
-            "sha256" => Self::Sha256(Sha256::new().chain_update(salt)),
-            "sha512" => Self::Sha512(Sha512::new().chain_update(salt)),
-            _ => anyhow::bail!("unsupported AVB digest algorithm {name:?}"),
-        })
-    }
-
-    fn update(&mut self, bytes: &[u8]) {
-        match self {
-            Self::Sha1(hash) => hash.update(bytes),
-            Self::Sha256(hash) => hash.update(bytes),
-            Self::Sha512(hash) => hash.update(bytes),
-        }
-    }
-
-    fn finalize(self) -> Vec<u8> {
-        match self {
-            Self::Sha1(hash) => hash.finalize().to_vec(),
-            Self::Sha256(hash) => hash.finalize().to_vec(),
-            Self::Sha512(hash) => hash.finalize().to_vec(),
-        }
-    }
 }
