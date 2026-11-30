@@ -15,11 +15,10 @@ use crate::{
 use super::{
     Footer,
     footer::{FOOTER_MAGIC, FOOTER_SIZE, VBMETA_HEADER_SIZE, VBMETA_MAGIC},
-    vbmeta::{DESCRIPTOR_HEADER_SIZE, HASH_FIELDS_SIZE, HASH_TAG, Vbmeta},
+    vbmeta::{DESCRIPTOR_HEADER_SIZE, HASH_FIELDS_SIZE, HASH_TAG, MAX_VBMETA, Vbmeta},
 };
 
 const BLOCK: u64 = 4096;
-const MAX_VBMETA: u64 = 64 * 1024;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -29,6 +28,25 @@ pub enum Command {
     Extract { image: PathBuf, directory: PathBuf },
     /// Copy the original image up to the size recorded in its footer
     Strip { image: PathBuf, output: PathBuf },
+    /// Verify VBMeta signatures, partition digests and chained images
+    Verify {
+        image: PathBuf,
+        /// Expected RSA PEM or AVB public key
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// Directory containing the referenced partition images
+        #[arg(long)]
+        partition_dir: Option<PathBuf>,
+    },
+    /// Sign existing VBMeta or an AVB footer with an RSA private key
+    Sign {
+        image: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long, value_enum, default_value = "sha256")]
+        hash_algorithm: Algorithm,
+    },
     /// Append a hash footer with unsigned VBMeta to a new image
     AddHashFooter {
         image: PathBuf,
@@ -108,6 +126,17 @@ pub fn run(command: Command) -> Result<()> {
                 copy_at(&mut input, output, 0, footer.original_size)
             })
         }
+        Command::Verify {
+            image,
+            key,
+            partition_dir,
+        } => super::verify::verify(&image, key.as_deref(), partition_dir.as_deref()),
+        Command::Sign {
+            image,
+            output,
+            key,
+            hash_algorithm,
+        } => super::auth::sign(&image, &output, &key, hash_algorithm),
         Command::AddHashFooter {
             image,
             output,
@@ -294,10 +323,10 @@ fn make_vbmeta(
     Ok(vbmeta)
 }
 
-fn put32(bytes: &mut [u8], at: usize, value: u32) {
+pub(super) fn put32(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
 }
 
-fn put64(bytes: &mut [u8], at: usize, value: u64) {
+pub(super) fn put64(bytes: &mut [u8], at: usize, value: u64) {
     bytes[at..at + 8].copy_from_slice(&value.to_be_bytes());
 }

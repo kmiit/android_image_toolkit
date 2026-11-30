@@ -11,6 +11,7 @@ use crate::image::{check_range, copy_at};
 
 use super::footer::{self, FOOTER_SIZE, VBMETA_HEADER_SIZE, VBMETA_MAGIC};
 
+pub(super) const MAX_VBMETA: u64 = 64 * 1024;
 pub(super) const HASH_TAG: u64 = 2;
 pub(super) const DESCRIPTOR_HEADER_SIZE: u64 = 16;
 pub(super) const HASH_FIELDS_SIZE: usize = 116;
@@ -91,9 +92,17 @@ impl Vbmeta {
         check_range(0, VBMETA_HEADER_SIZE as u64, len, "VBMeta header")?;
         let mut header = [0; VBMETA_HEADER_SIZE];
         read_at(input, offset, &mut header)?;
+        Self::from_header(&header, offset, len)
+    }
+
+    pub(super) fn from_header(
+        header: &[u8; VBMETA_HEADER_SIZE],
+        offset: u64,
+        len: u64,
+    ) -> Result<Self> {
         ensure!(&header[..4] == VBMETA_MAGIC, "expected AVB0 VBMeta magic");
-        let auth = be64(&header, 12);
-        let aux = be64(&header, 20);
+        let auth = be64(header, 12);
+        let aux = be64(header, 20);
         ensure!(
             auth.is_multiple_of(64) && aux.is_multiple_of(64),
             "unaligned VBMeta data block sizes"
@@ -113,19 +122,29 @@ impl Vbmeta {
             (80, aux, "VBMeta public key metadata"),
             (96, aux, "VBMeta descriptors"),
         ] {
-            check_range(be64(&header, at), be64(&header, at + 8), block, name)?;
+            check_range(be64(header, at), be64(header, at + 8), block, name)?;
         }
         Ok(Self {
-            major: be32(&header, 4),
-            minor: be32(&header, 8),
-            algorithm: be32(&header, 28),
-            rollback_index: be64(&header, 112),
-            flags: be32(&header, 120),
-            rollback_location: be32(&header, 124),
-            descriptors_at: offset + aux_at + be64(&header, 96),
-            descriptors_size: be64(&header, 104),
+            major: be32(header, 4),
+            minor: be32(header, 8),
+            algorithm: be32(header, 28),
+            rollback_index: be64(header, 112),
+            flags: be32(header, 120),
+            rollback_location: be32(header, 124),
+            descriptors_at: offset + aux_at + be64(header, 96),
+            descriptors_size: be64(header, 104),
             release: String::from_utf8_lossy(cstr(&header[128..176])).into_owned(),
         })
+    }
+
+    pub(super) fn descriptors(&self, input: &mut File) -> Result<Vec<u8>> {
+        ensure!(
+            self.descriptors_size <= MAX_VBMETA,
+            "AVB descriptors exceed 64 KiB"
+        );
+        let mut bytes = vec![0; self.descriptors_size as usize];
+        read_at(input, self.descriptors_at, &mut bytes)?;
+        Ok(bytes)
     }
 
     pub(super) fn print(&self, input: &mut File) -> Result<()> {
@@ -149,79 +168,18 @@ impl Vbmeta {
         );
         println!("VBMeta flags: {:#x}", self.flags);
         println!("VBMeta release: {:?}", self.release);
-        let mut offset = 0;
-        while offset < self.descriptors_size {
-            check_range(
-                offset,
-                DESCRIPTOR_HEADER_SIZE,
-                self.descriptors_size,
-                "AVB descriptor header",
-            )?;
-            let mut header = [0; DESCRIPTOR_HEADER_SIZE as usize];
-            read_at(input, self.descriptors_at + offset, &mut header)?;
-            let tag = be64(&header, 0);
-            let size = be64(&header, 8);
-            ensure!(size.is_multiple_of(8), "unaligned AVB descriptor");
-            offset += DESCRIPTOR_HEADER_SIZE;
-            check_range(offset, size, self.descriptors_size, "AVB descriptor")?;
-            match tag {
-                HASH_TAG => print_hash(input, size)?,
-                0 => println!("Property descriptor: {size} bytes"),
-                1 => println!("Hashtree descriptor: {size} bytes"),
-                3 => println!("Kernel command line descriptor: {size} bytes"),
-                4 => println!("Chain partition descriptor: {size} bytes"),
-                _ => println!("Descriptor tag {tag}: {size} bytes"),
-            }
-            offset += size;
+        for descriptor in super::descriptor::parse(&self.descriptors(input)?)? {
+            descriptor.print();
         }
         Ok(())
     }
 }
 
-fn print_hash(input: &mut File, size: u64) -> Result<()> {
-    let mut fields = [0; HASH_FIELDS_SIZE];
-    check_range(0, fields.len() as u64, size, "AVB hash descriptor header")?;
-    input.read_exact(&mut fields)?;
-    let name_len = u64::from(be32(&fields, 40));
-    let salt_len = u64::from(be32(&fields, 44));
-    let digest_len = u64::from(be32(&fields, 48));
-    let data_len = name_len + salt_len + digest_len;
-    check_range(
-        fields.len() as u64,
-        data_len,
-        size,
-        "AVB hash descriptor fields",
-    )?;
-    // A valid AVB bootloader permits at most 64 KiB for the entire VBMeta blob.
-    ensure!(
-        data_len <= 64 * 1024,
-        "AVB hash descriptor fields exceed 64 KiB"
-    );
-    let mut data = vec![0; data_len as usize];
-    input.read_exact(&mut data)?;
-    let (name, data) = data.split_at(name_len as usize);
-    let (salt, digest) = data.split_at(salt_len as usize);
-    let algorithm = String::from_utf8_lossy(cstr(&fields[8..40]));
-    println!(
-        "Hash descriptor: partition {:?}, {} bytes, {algorithm}, flags {:#x}",
-        String::from_utf8_lossy(name),
-        be64(&fields, 0),
-        be32(&fields, 52)
-    );
-    println!("  Salt: {}", hex(salt));
-    if digest.is_empty() {
-        println!("  Digest: persistent");
-    } else {
-        println!("  Digest: {}", hex(digest));
-    }
-    Ok(())
-}
-
-fn cstr(bytes: &[u8]) -> &[u8] {
+pub(super) fn cstr(bytes: &[u8]) -> &[u8] {
     bytes.split(|&byte| byte == 0).next().unwrap_or_default()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     let mut result = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         write!(result, "{byte:02x}").unwrap();
@@ -229,16 +187,16 @@ fn hex(bytes: &[u8]) -> String {
     result
 }
 
-fn read_at(input: &mut File, offset: u64, bytes: &mut [u8]) -> Result<()> {
+pub(super) fn read_at(input: &mut File, offset: u64, bytes: &mut [u8]) -> Result<()> {
     input.seek(SeekFrom::Start(offset))?;
     input.read_exact(bytes)?;
     Ok(())
 }
 
-fn be32(bytes: &[u8], at: usize) -> u32 {
+pub(super) fn be32(bytes: &[u8], at: usize) -> u32 {
     u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
-fn be64(bytes: &[u8], at: usize) -> u64 {
+pub(super) fn be64(bytes: &[u8], at: usize) -> u64 {
     u64::from_be_bytes(bytes[at..at + 8].try_into().unwrap())
 }

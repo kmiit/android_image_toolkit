@@ -69,6 +69,157 @@ fn add_hash_footer_round_trips_unaligned_payload_and_checks_ranges() {
     assert!(!dir.join("bad").exists());
 }
 
+#[test]
+fn signs_footer_and_standalone_vbmeta_and_rejects_changed_bytes() {
+    use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let private = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
+    let pem = private.to_pkcs8_pem(LineEnding::LF).unwrap();
+    fs::write(dir.join("key.pem"), pem.as_bytes()).unwrap();
+    fs::write(
+        dir.join("public.pem"),
+        private
+            .to_public_key()
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap(),
+    )
+    .unwrap();
+    let bytes = b"example partition image";
+    fs::write(dir.join("input.img"), bytes).unwrap();
+    succeeds(
+        dir,
+        &[
+            "avb",
+            "add-hash-footer",
+            "input.img",
+            "unsigned.img",
+            "--partition-name",
+            "boot",
+            "--salt",
+            "00",
+        ],
+    );
+    succeeds(
+        dir,
+        &[
+            "avb",
+            "sign",
+            "unsigned.img",
+            "boot.img",
+            "--key",
+            "key.pem",
+            "--hash-algorithm",
+            "sha512",
+        ],
+    );
+    assert!(
+        succeeds(dir, &["avb", "verify", "boot.img", "--key", "public.pem"])
+            .contains("Verified hash for boot")
+    );
+    assert!(succeeds(dir, &["avb", "info", "boot.img"]).contains("SHA512_RSA2048"));
+    succeeds(dir, &["avb", "extract", "unsigned.img", "metadata"]);
+    succeeds(
+        dir,
+        &[
+            "avb",
+            "sign",
+            "metadata/vbmeta.img",
+            "vbmeta.img",
+            "--key",
+            "key.pem",
+        ],
+    );
+    succeeds(dir, &["avb", "verify", "vbmeta.img", "--key", "public.pem"]);
+
+    let mut signed = fs::read(dir.join("boot.img")).unwrap();
+    signed[0] ^= 1;
+    fs::write(dir.join("changed.img"), signed).unwrap();
+    assert!(
+        !ait(
+            dir,
+            &["avb", "verify", "changed.img", "--key", "public.pem"]
+        )
+        .status
+        .success()
+    );
+    let mut signed = fs::read(dir.join("vbmeta.img")).unwrap();
+    signed[256 + 32] ^= 1;
+    fs::write(dir.join("changed-vbmeta.img"), signed).unwrap();
+    assert!(
+        !ait(
+            dir,
+            &["avb", "verify", "changed-vbmeta.img", "--key", "public.pem"]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        !ait(
+            dir,
+            &["avb", "verify", "unsigned.img", "--key", "public.pem"]
+        )
+        .status
+        .success()
+    );
+}
+
+#[test]
+fn verifies_hashtree_data_and_rejects_changed_tree_blocks() {
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut image = vec![17; 8192];
+    image[4096..].fill(19);
+    let salt = [0xca, 0xfe];
+    let hash = |bytes: &[u8]| {
+        Sha256::new()
+            .chain_update(salt)
+            .chain_update(bytes)
+            .finalize()
+    };
+    let mut tree = vec![0; 4096];
+    tree[..32].copy_from_slice(&hash(&image[..4096]));
+    tree[32..64].copy_from_slice(&hash(&image[4096..]));
+    image.extend_from_slice(&tree);
+    let mut descriptor = [0u8; 224];
+    for (at, value) in [(0, 1u64), (8, 208), (20, 8192), (28, 8192), (36, 4096)] {
+        descriptor[at..at + 8].copy_from_slice(&value.to_be_bytes());
+    }
+    for (at, value) in [
+        (16, 1u32),
+        (44, 4096),
+        (48, 4096),
+        (104, 6),
+        (108, 2),
+        (112, 32),
+    ] {
+        descriptor[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    descriptor[72..78].copy_from_slice(b"sha256");
+    descriptor[180..186].copy_from_slice(b"system");
+    descriptor[186..188].copy_from_slice(&salt);
+    descriptor[188..220].copy_from_slice(&hash(&tree));
+    let mut vbmeta = vec![0; 512];
+    vbmeta[..4].copy_from_slice(b"AVB0");
+    vbmeta[4..8].copy_from_slice(&1u32.to_be_bytes());
+    vbmeta[20..28].copy_from_slice(&256u64.to_be_bytes());
+    vbmeta[104..112].copy_from_slice(&224u64.to_be_bytes());
+    vbmeta[256..480].copy_from_slice(&descriptor);
+    fs::write(dir.join("vbmeta.img"), vbmeta).unwrap();
+    fs::write(dir.join("system.img"), &image).unwrap();
+    let info = succeeds(dir, &["avb", "info", "vbmeta.img"]);
+    assert!(info.contains("Root digest:") && info.contains("4096 bytes at 0x2000"));
+    assert!(
+        succeeds(dir, &["avb", "verify", "vbmeta.img"]).contains("Verified hashtree for system")
+    );
+    image[8192] ^= 1;
+    fs::write(dir.join("system.img"), &image).unwrap();
+    assert!(!ait(dir, &["avb", "verify", "vbmeta.img"]).status.success());
+}
+
 #[cfg(feature = "boot")]
 #[test]
 fn preserve_avb_copies_original_only_when_rebuilt_boot_payload_matches() {

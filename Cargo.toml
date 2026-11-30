@@ -8,7 +8,7 @@ description = "A feature-selectable Android image toolkit for the CLI and Rust a
 
 [features]
 default = ["boot", "ramdisk", "sparse", "avb", "payload-pack", "erofs", "ext4", "dtb", "super", "sdat", "dump"]
-avb = ["dep:getrandom", "dep:sha2", "dep:tempfile"]
+avb = ["dep:getrandom", "dep:rsa", "dep:sha1", "dep:sha2", "dep:tempfile"]
 boot = ["dep:abootimg-oxide", "dep:sha1", "dep:tempfile"]
 ramdisk = ["compression", "dep:hadris-cpio-raw", "dep:serde", "dep:serde_json"]
 compression = ["dep:brotli", "dep:flate2", "dep:lz4_flex", "dep:lzma-rust2", "dep:tempfile"]
@@ -41,6 +41,7 @@ lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "e
 pcre2 = { version = "0.2.11", optional = true }
 prost = { version = "0.14", optional = true }
 rayon = { version = "1.12", optional = true }
+rsa = { version = "0.10", features = ["pkcs1v15"], optional = true }
 rust-fs-core = { version = "0.5.1", optional = true }
 # These upstream revisions use the same rust-fs-core version.
 rust-fs-erofs = { git = "https://github.com/antimatter-studios/rust-fs-erofs", rev = "58799754b0f0a42b73c49dc198f64574d84a9dba", optional = true }

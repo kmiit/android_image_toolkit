@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `compression` | `compression` | gzip、LZ4 frame、Android legacy LZ4、XZ、Brotli 压缩和解压 |
 | `sparse` | `sparse` | Android sparse 与 raw 双向转换 |
 | `dtb` | `dtb`（别名 `dtbo`） | 裸或拼接的 DTB、Android DT 表、DTS 编译、反编译及 overlay 合并 |
-| `avb` | `avb` | 检查、提取和剥离 AVB footer 与 VBMeta，生成无签名 hash footer |
+| `avb` | `avb` | 检查、提取、校验和签名 AVB footer 与 VBMeta，生成 hash footer |
 | `payload`、`payload-pack` | `payload` | 从本地或远程全量、增量 OTA 提取分区。启用 `payload-pack` 可生成未签名 payload 或 A/B OTA ZIP |
 | `super` | `super` | 检查、提取和打包单块设备的 raw 或 sparse super 镜像 |
 | `sdat` | `sdat` | 在 raw 镜像与全量块级 OTA 的 transfer list 和 new.dat 之间转换 |
@@ -136,6 +136,14 @@ ait erofs pack system-work system-new.img --lz4hc
 文件系统和 ramdisk 工作区使用 `fs_config` 管理所有者和权限。ext4 和 EROFS 还使用 `file_contexts` 管理 SELinux 标签。`metadata.json` 保存其他重打包所需信息。Windows 默认使用可移植工作区，Unix 可通过 `unpack --portable` 生成该布局。处理 sparse 文件系统镜像时，先运行 `ait sparse to-raw`。
 
 `boot repack` 默认生成无签名镜像。原始载荷逐字节匹配时，可用 `--preserve-avb <原镜像>` 复制原 AVB 数据。`ait avb add-hash-footer` 生成的是无签名 VBMeta。
+
+```sh
+ait avb add-hash-footer boot-new.img boot-unsigned.img --partition-name boot
+ait avb sign boot-unsigned.img boot-signed.img --key private.pem
+ait avb verify boot-signed.img --key public.pem
+```
+
+`avb sign` 用 RSA 2048、4096 或 8192 位私钥为现有 VBMeta 签名，沿用其中的分区描述符。`avb verify` 校验签名、分区 hash、dm-verity 树和链式 VBMeta，可用 `--partition-dir` 指定引用镜像的位置。Hashtree 校验涵盖数据与树，FEC 校验范围为描述符中的文件边界。
 
 ### 合并设备树 overlay
 

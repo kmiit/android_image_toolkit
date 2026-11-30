@@ -53,7 +53,7 @@ enum Tool {
     /// Inspect or convert Android sparse images
     Sparse(ToolArgs<ait::sparse::Command>),
     #[cfg(feature = "avb")]
-    /// Inspect, extract, strip, or add Android Verified Boot footers
+    /// Inspect, verify, and sign Android Verified Boot images
     Avb(ToolArgs<ait::avb::Command>),
     #[cfg(feature = "payload")]
     /// Inspect and extract Android OTA payloads
