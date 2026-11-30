@@ -30,7 +30,7 @@ pub fn run(
     minor_version: Option<u32>,
     ota_metadata: Option<&Path>,
     dynamic_partitions: Option<&Path>,
-    #[cfg(feature = "payload-sign")] key: Option<&rsa::PrivateKey>,
+    #[cfg(feature = "payload-sign")] signing: Option<&super::ota_signature::Signing>,
 ) -> Result<()> {
     let mut names = HashSet::new();
     let mut images = Vec::new();
@@ -142,8 +142,8 @@ pub fn run(
         Ok(())
     };
     #[cfg(feature = "payload-sign")]
-    if let Some(key) = key {
-        let signed = super::sign::SignedPayload::new(&manifest_bytes, blob_offset, key)?;
+    if let Some(signing) = signing {
+        let signed = super::sign::SignedPayload::new(&manifest_bytes, blob_offset, &signing.key)?;
         return files::write(output, |output| {
             if let Some(ota) = ota {
                 ota.write(
@@ -152,7 +152,11 @@ pub fn run(
                     signed.metadata_signature_size(),
                     signed.body_size(blob_offset)?,
                     |output| signed.write_body(output, write_data),
-                )
+                )?;
+                if let Some(certificate) = &signing.certificate {
+                    super::ota_signature::sign_file(output, &signing.key, certificate)?;
+                }
+                Ok(())
             } else {
                 output.write_all(&signed.header)?;
                 signed.write_body(output, write_data)

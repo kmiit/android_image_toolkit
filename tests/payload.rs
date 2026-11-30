@@ -143,6 +143,86 @@ fn signs_payload_and_metadata_and_reports_ota_streaming_ranges() {
     assert!(metadata.contains(&format!("payload_metadata.bin:{offset}:{data_at},")));
 }
 
+#[cfg(feature = "payload-sign")]
+#[test]
+fn signs_and_resigns_ota_zip_without_moving_streaming_entries() {
+    use std::io::Read;
+
+    use cms::{content_info::ContentInfo, signed_data::SignedData};
+    use rsa::{PrivateKey, pkcs8::DecodePrivateKey};
+    use sha1::{Digest, Sha1};
+    use x509_cert::der::Decode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_ait"))
+            .current_dir(root)
+            .arg("payload")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{args:?}: {result:?}");
+    };
+    fs::write(root.join("system.img"), [0x71; 8192]).unwrap();
+    fs::write(root.join("metadata"), "ota-type=AB\npre-device=test\npost-build=test/target\npost-build-incremental=2\npost-timestamp=1795840000\n").unwrap();
+    run(&[
+        "pack",
+        "signed.zip",
+        "-p",
+        "system=system.img",
+        "--ota-metadata",
+        "metadata",
+        "--test-key",
+    ]);
+    run(&["sign-ota", "signed.zip", "resigned.zip", "--test-key"]);
+
+    let key = PrivateKey::from_pkcs8_der(include_bytes!("../src/signing/aosp-ota-testkey.pk8"))
+        .unwrap()
+        .to_public_key();
+    let check = |name: &str| {
+        let data = fs::read(root.join(name)).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&data)).unwrap();
+        let comment = archive.comment();
+        let footer = &comment[comment.len() - 6..];
+        assert_eq!(footer[2..4], [0xff; 2]);
+        assert_eq!(
+            u16::from_le_bytes(footer[4..6].try_into().unwrap()) as usize,
+            comment.len()
+        );
+        let distance = u16::from_le_bytes(footer[..2].try_into().unwrap()) as usize;
+        let signature =
+            ContentInfo::from_der(&data[data.len() - distance..data.len() - 6]).unwrap();
+        let signed = signature.content.decode_as::<SignedData>().unwrap();
+        let signer = signed.signer_infos.0.get(0).unwrap();
+        assert!(signer.signed_attrs.is_none());
+        let signed_len = data.len() - comment.len() - 2;
+        key.pkcs1v15_verify_prehash::<Sha1>(
+            &Sha1::digest(&data[..signed_len]),
+            signer.signature.as_bytes(),
+        )
+        .unwrap();
+        let mut cert = Vec::new();
+        archive
+            .by_name("META-INF/com/android/otacert")
+            .unwrap()
+            .read_to_end(&mut cert)
+            .unwrap();
+        assert_eq!(
+            cert,
+            include_bytes!("../src/signing/aosp-ota-testkey.x509.pem")
+        );
+        let mut entry = archive.by_name("payload.bin").unwrap();
+        let offset = entry.data_start().unwrap();
+        let mut payload = Vec::new();
+        entry.read_to_end(&mut payload).unwrap();
+        (offset, payload)
+    };
+    assert_eq!(check("signed.zip"), check("resigned.zip"));
+    run(&["extract", "resigned.zip", "out"]);
+    assert_eq!(fs::read(root.join("out/system.img")).unwrap(), [0x71; 8192]);
+}
+
 #[test]
 fn pack_extracts_only_selected_partitions_and_rejects_data_corruption() {
     let tmp = tempfile::tempdir().unwrap();

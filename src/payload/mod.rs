@@ -12,12 +12,16 @@ use crate::files;
 
 #[cfg(feature = "payload-pack")]
 mod ota;
+#[cfg(feature = "payload-sign")]
+mod ota_signature;
 #[cfg(feature = "payload-pack")]
 mod pack;
 #[cfg(feature = "payload-sign")]
 mod sign;
 #[cfg(feature = "payload-sign")]
 use crate::signing::{KeyArgs, OTA_TEST_KEY};
+#[cfg(feature = "payload-sign")]
+pub use ota_signature::sign_ota_zip;
 #[cfg(feature = "payload-sign")]
 pub use sign::sign_payload;
 
@@ -64,6 +68,10 @@ pub enum Command {
         #[cfg(feature = "payload-sign")]
         #[command(flatten)]
         signing: KeyArgs,
+        /// RSA X.509 certificate for signing the whole OTA ZIP
+        #[cfg(feature = "payload-sign")]
+        #[arg(long)]
+        certificate: Option<PathBuf>,
     },
     #[cfg(feature = "payload-sign")]
     /// Sign a raw A/B OTA payload and its metadata
@@ -72,6 +80,17 @@ pub enum Command {
         output: PathBuf,
         #[command(flatten)]
         signing: KeyArgs,
+    },
+    #[cfg(feature = "payload-sign")]
+    /// Add or replace the recovery signature of an OTA ZIP
+    SignOta {
+        input: PathBuf,
+        output: PathBuf,
+        #[command(flatten)]
+        signing: KeyArgs,
+        /// RSA X.509 certificate matching --key
+        #[arg(long)]
+        certificate: Option<PathBuf>,
     },
 }
 
@@ -87,16 +106,26 @@ pub fn run(command: Command) -> Result<()> {
             dynamic_partitions,
             #[cfg(feature = "payload-sign")]
             signing,
-        } => pack::run(
-            &output,
-            &partition,
-            source_dir.as_deref(),
-            minor_version,
-            ota_metadata.as_deref(),
-            dynamic_partitions.as_deref(),
             #[cfg(feature = "payload-sign")]
-            signing.load(OTA_TEST_KEY)?.as_ref(),
-        ),
+            certificate,
+        } => {
+            #[cfg(feature = "payload-sign")]
+            let signing = ota_signature::Signing::load(
+                &signing,
+                certificate.as_deref(),
+                ota_metadata.is_some(),
+            )?;
+            pack::run(
+                &output,
+                &partition,
+                source_dir.as_deref(),
+                minor_version,
+                ota_metadata.as_deref(),
+                dynamic_partitions.as_deref(),
+                #[cfg(feature = "payload-sign")]
+                signing.as_ref(),
+            )
+        }
         #[cfg(feature = "payload-sign")]
         Command::Sign {
             input,
@@ -107,6 +136,20 @@ pub fn run(command: Command) -> Result<()> {
                 .load(OTA_TEST_KEY)?
                 .context("provide --key or --test-key")?;
             sign_payload(&input, &output, &key)
+        }
+        #[cfg(feature = "payload-sign")]
+        Command::SignOta {
+            input,
+            output,
+            signing,
+            certificate,
+        } => {
+            let signing = ota_signature::Signing::load(&signing, certificate.as_deref(), true)?
+                .context("provide --key and --certificate, or --test-key")?;
+            let certificate = signing
+                .certificate
+                .context("--key requires --certificate for an OTA ZIP signature")?;
+            sign_ota_zip(&input, &output, &signing.key, &certificate)
         }
         Command::List { input } => {
             let payload = open(&input)?;
