@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 description = "A feature-selectable Android image toolkit for the CLI and Rust applications"
 
 [features]
-default = ["boot", "ramdisk", "sparse", "avb", "payload-pack", "erofs", "ext4", "dtb", "super", "sdat", "dump", "archive-7z"]
+default = ["boot", "ramdisk", "sparse", "avb", "payload-sign", "erofs", "ext4", "dtb", "super", "sdat", "dump", "archive-7z"]
 archive-7z = ["dump", "dep:sevenz-rust2"]
 avb = ["dep:getrandom", "dep:rsa", "dep:sha1", "dep:sha2", "dep:tempfile"]
 boot = ["dep:abootimg-oxide", "dep:sha1", "dep:tempfile"]
@@ -20,6 +20,7 @@ erofs = ["dep:crc32c", "dep:pcre2", "dep:rayon", "dep:rust-fs-erofs", "dep:rust-
 ext4 = ["dep:pcre2", "dep:rust-fs-ext4", "dep:serde", "dep:serde_json", "dep:tempfile"]
 payload = ["dep:unpayload"]
 payload-pack = ["payload", "dep:base64", "dep:lzma-rust2", "dep:prost", "dep:sha2", "dep:tempfile", "dep:zip"]
+payload-sign = ["payload-pack", "dep:rsa"]
 super = ["dep:crc32fast", "dep:liblp-rs", "dep:lp-sparse-rs", "dep:rayon", "dep:tempfile", "dep:zerocopy"]
 sdat = ["dep:brotli", "dep:lzma-rust2", "dep:tempfile"]
 

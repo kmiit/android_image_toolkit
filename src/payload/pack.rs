@@ -30,6 +30,7 @@ pub fn run(
     minor_version: Option<u32>,
     ota_metadata: Option<&Path>,
     dynamic_partitions: Option<&Path>,
+    #[cfg(feature = "payload-sign")] key: Option<&rsa::PrivateKey>,
 ) -> Result<()> {
     let mut names = HashSet::new();
     let mut images = Vec::new();
@@ -88,12 +89,7 @@ pub fn run(
         );
     }
 
-    let mut header = Vec::with_capacity(24 + manifest.encoded_len());
-    header.extend_from_slice(b"CrAU");
-    header.extend_from_slice(&2u64.to_be_bytes());
-    header.extend_from_slice(&(manifest.encoded_len() as u64).to_be_bytes());
-    header.extend_from_slice(&0u32.to_be_bytes());
-    manifest.encode(&mut header)?;
+    let manifest_bytes = manifest.encode_to_vec();
     compressed.rewind()?;
 
     let mut write_data = |output: &mut dyn Write| -> Result<()> {
@@ -145,14 +141,43 @@ pub fn run(
         }
         Ok(())
     };
+    #[cfg(feature = "payload-sign")]
+    if let Some(key) = key {
+        let signed = super::sign::SignedPayload::new(&manifest_bytes, blob_offset, key)?;
+        return files::write(output, |output| {
+            if let Some(ota) = ota {
+                ota.write(
+                    output,
+                    &signed.header,
+                    signed.metadata_signature_size(),
+                    signed.body_size(blob_offset)?,
+                    |output| signed.write_body(output, write_data),
+                )
+            } else {
+                output.write_all(&signed.header)?;
+                signed.write_body(output, write_data)
+            }
+        });
+    }
+    let header = payload_header(&manifest_bytes, 0);
     files::write(output, |output| {
         if let Some(ota) = ota {
-            ota.write(output, &header, blob_offset, write_data)
+            ota.write(output, &header, 0, blob_offset, write_data)
         } else {
             output.write_all(&header)?;
             write_data(output)
         }
     })
+}
+
+pub(super) fn payload_header(manifest: &[u8], metadata_signature_size: u32) -> Vec<u8> {
+    let mut header = Vec::with_capacity(24 + manifest.len());
+    header.extend_from_slice(b"CrAU");
+    header.extend_from_slice(&2u64.to_be_bytes());
+    header.extend_from_slice(&(manifest.len() as u64).to_be_bytes());
+    header.extend_from_slice(&metadata_signature_size.to_be_bytes());
+    header.extend_from_slice(manifest);
+    header
 }
 
 fn read_dynamic_layout(

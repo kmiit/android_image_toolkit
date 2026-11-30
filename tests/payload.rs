@@ -2,6 +2,147 @@
 
 use std::{fs, process::Command};
 
+#[cfg(feature = "payload-sign")]
+#[test]
+fn signs_payload_and_metadata_and_reports_ota_streaming_ranges() {
+    use std::io::Read;
+
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use prost::Message;
+    use rsa::{PrivateKey, pkcs8::DecodePrivateKey};
+    use sha2::{Digest, Sha256};
+    use unpayload::metadata::DeltaArchiveManifest;
+
+    #[derive(Message)]
+    struct Signatures {
+        #[prost(message, repeated, tag = "1")]
+        signatures: Vec<Signature>,
+    }
+    #[derive(Message)]
+    struct Signature {
+        #[prost(bytes, tag = "2")]
+        data: Vec<u8>,
+        #[prost(fixed32, tag = "3")]
+        size: u32,
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_ait"))
+            .current_dir(root)
+            .arg("payload")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{args:?}: {result:?}");
+    };
+    let key = PrivateKey::from_pkcs8_der(include_bytes!("../src/signing/aosp-ota-testkey.pk8"))
+        .unwrap()
+        .to_public_key();
+    let verify = |payload: &[u8]| {
+        let manifest_size = u64::from_be_bytes(payload[12..20].try_into().unwrap()) as usize;
+        let metadata_size = 24 + manifest_size;
+        let metadata_signature_size =
+            u32::from_be_bytes(payload[20..24].try_into().unwrap()) as usize;
+        let data_at = metadata_size + metadata_signature_size;
+        let manifest = DeltaArchiveManifest::decode(&payload[24..metadata_size]).unwrap();
+        let signature_at = data_at + manifest.signatures_offset.unwrap() as usize;
+        assert_eq!(
+            signature_at + manifest.signatures_size.unwrap() as usize,
+            payload.len()
+        );
+        for (wire, digest) in [
+            (
+                &payload[metadata_size..data_at],
+                Sha256::digest(&payload[..metadata_size]),
+            ),
+            (
+                &payload[signature_at..],
+                Sha256::new_with_prefix(&payload[..metadata_size])
+                    .chain_update(&payload[data_at..signature_at])
+                    .finalize(),
+            ),
+        ] {
+            let signatures = Signatures::decode(wire).unwrap().signatures;
+            assert_eq!(signatures.len(), 1);
+            let signature = &signatures[0];
+            assert_eq!(signature.size as usize, signature.data.len());
+            key.pkcs1v15_verify_prehash::<Sha256>(&digest, &signature.data)
+                .unwrap();
+        }
+        (metadata_size, data_at)
+    };
+
+    fs::write(root.join("system.img"), [b'x'; 8192]).unwrap();
+    run(&["pack", "unsigned.bin", "-p", "system=system.img"]);
+    let mut original = fs::read(root.join("unsigned.bin")).unwrap();
+    let manifest_size = u64::from_be_bytes(original[12..20].try_into().unwrap());
+    // Field 100 is unknown to the current payload library.
+    let unknown = [0xa0, 0x06, 0x15];
+    original.splice(
+        24 + manifest_size as usize..24 + manifest_size as usize,
+        unknown,
+    );
+    original[12..20].copy_from_slice(&(manifest_size + unknown.len() as u64).to_be_bytes());
+    fs::write(root.join("unsigned.bin"), original).unwrap();
+    run(&["sign", "unsigned.bin", "signed.bin", "--test-key"]);
+    let signed = fs::read(root.join("signed.bin")).unwrap();
+    let (metadata_size, _) = verify(&signed);
+    assert!(
+        signed[24..metadata_size]
+            .windows(unknown.len())
+            .any(|bytes| bytes == unknown)
+    );
+    run(&["sign", "signed.bin", "resigned.bin", "--test-key"]);
+    assert_eq!(fs::read(root.join("resigned.bin")).unwrap(), signed);
+    run(&["extract", "signed.bin", "out"]);
+    assert_eq!(fs::read(root.join("out/system.img")).unwrap(), [b'x'; 8192]);
+
+    fs::write(root.join("ota.txt"), "ota-type=AB\npre-device=test\npost-build=test/target\npost-build-incremental=2\npost-timestamp=1795840000\n").unwrap();
+    run(&[
+        "pack",
+        "signed.zip",
+        "-p",
+        "system=system.img",
+        "--ota-metadata",
+        "ota.txt",
+        "--test-key",
+    ]);
+    let mut archive =
+        zip::ZipArchive::new(fs::File::open(root.join("signed.zip")).unwrap()).unwrap();
+    let mut payload = Vec::new();
+    let mut entry = archive.by_name("payload.bin").unwrap();
+    let offset = entry.data_start().unwrap();
+    entry.read_to_end(&mut payload).unwrap();
+    drop(entry);
+    let (metadata_size, data_at) = verify(&payload);
+    let mut properties = String::new();
+    archive
+        .by_name("payload_properties.txt")
+        .unwrap()
+        .read_to_string(&mut properties)
+        .unwrap();
+    for field in [
+        format!("METADATA_SIZE={metadata_size}"),
+        format!(
+            "METADATA_HASH={}",
+            STANDARD.encode(Sha256::digest(&payload[..metadata_size]))
+        ),
+        format!("FILE_HASH={}", STANDARD.encode(Sha256::digest(&payload))),
+        format!("FILE_SIZE={}", payload.len()),
+    ] {
+        assert!(properties.lines().any(|line| field == line));
+    }
+    let mut metadata = String::new();
+    archive
+        .by_name("META-INF/com/android/metadata")
+        .unwrap()
+        .read_to_string(&mut metadata)
+        .unwrap();
+    assert!(metadata.contains(&format!("payload_metadata.bin:{offset}:{data_at},")));
+}
+
 #[test]
 fn pack_extracts_only_selected_partitions_and_rejects_data_corruption() {
     let tmp = tempfile::tempdir().unwrap();

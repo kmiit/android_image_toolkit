@@ -110,10 +110,12 @@ impl Metadata {
         mut self,
         output: &mut File,
         header: &[u8],
+        metadata_signature_size: u64,
         data_size: u64,
         write_data: impl FnOnce(&mut dyn Write) -> Result<()>,
     ) -> Result<()> {
         let metadata_size = header.len() as u64;
+        let metadata_range = metadata_size + metadata_signature_size;
         let payload_size = metadata_size
             .checked_add(data_size)
             .context("payload size overflow")?;
@@ -153,7 +155,7 @@ impl Metadata {
                 lengths.0, lengths.1
             );
             let all = format!(
-                "payload_metadata.bin:{}:{metadata_size},{shared}",
+                "payload_metadata.bin:{}:{metadata_range},{shared}",
                 payload.0
             );
             for (key, value) in [(PROPERTY_FILES, all), (STREAMING_FILES, shared)] {

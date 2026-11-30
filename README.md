@@ -67,6 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `dtb` | `dtb`（别名 `dtbo`） | 裸或拼接的 DTB、Android DT 表、DTS 编译、反编译及 overlay 合并 |
 | `avb` | `avb`、`avbctl` | 检查、生成、校验和签名 AVB 元数据，查询和修改 VBMeta 校验模式 |
 | `payload`、`payload-pack` | `payload` | 从本地或远程全量、增量 OTA 提取分区。启用 `payload-pack` 可生成未签名 payload 或 A/B OTA ZIP |
+| `payload-sign` | `payload sign`、`payload pack` | 签名 A/B payload 的元数据和数据区 |
 | `super` | `super` | 检查、提取和打包单块设备的 raw 或 sparse super 镜像 |
 | `sdat` | `sdat` | 在 raw 镜像与全量块级 OTA 的 transfer list 和 new.dat 之间转换 |
 | `ext4`、`erofs` | `ext4`、`erofs` | 解包和打包 raw 文件系统镜像，支持 Android 文件元数据 |
@@ -105,6 +106,8 @@ ait super extract super.img logical --slot 0 --partition system_a,vendor_a
 增量 payload 需要同名的旧版分区镜像，远程 payload 需要服务器支持 HTTP Range。`dump`、`payload extract`、`super extract` 和 `erofs unpack` 默认按可用 CPU 数量并行处理，可用 `--threads N` 限制并发。
 
 `payload pack` 会为较小的压缩块使用 `REPLACE_XZ`。增量打包默认使用 minor version 3，目标设备支持 minor version 4 时可加 `--minor-version 4` 省略全零数据块。
+
+`payload sign` 可为已有的 `payload.bin` 签名或替换签名。`payload pack` 也可通过 `--key FILE` 或 `--test-key` 在打包时签名。A/B OTA 使用 AOSP 的 OTA 测试密钥。 [AOSP OTA 测试密钥](https://android.googlesource.com/platform/build/+/refs/heads/main/target/product/security/)
 
 ### 打包 super 和 Brotli
 

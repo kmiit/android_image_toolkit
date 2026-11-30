@@ -14,6 +14,12 @@ use crate::files;
 mod ota;
 #[cfg(feature = "payload-pack")]
 mod pack;
+#[cfg(feature = "payload-sign")]
+mod sign;
+#[cfg(feature = "payload-sign")]
+use crate::signing::{KeyArgs, OTA_TEST_KEY};
+#[cfg(feature = "payload-sign")]
+pub use sign::sign_payload;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -37,7 +43,7 @@ pub enum Command {
         threads: Option<NonZeroUsize>,
     },
     #[cfg(feature = "payload-pack")]
-    /// Build an unsigned full or incremental payload from raw partition images
+    /// Build a full or incremental payload from raw partition images
     Pack {
         output: PathBuf,
         /// Partition name and image path as NAME=FILE. Repeat for each image.
@@ -49,12 +55,23 @@ pub enum Command {
         /// Incremental payload minor version. Version 4 enables ZERO operations.
         #[arg(long, requires = "source_dir", value_parser = clap::value_parser!(u32).range(3..=4))]
         minor_version: Option<u32>,
-        /// Write an unsigned OTA ZIP using these Android build metadata properties
+        /// Write an OTA ZIP using these Android build metadata properties
         #[arg(long)]
         ota_metadata: Option<PathBuf>,
         /// Include the target build's AOSP dynamic_partitions_info.txt
         #[arg(long)]
         dynamic_partitions: Option<PathBuf>,
+        #[cfg(feature = "payload-sign")]
+        #[command(flatten)]
+        signing: KeyArgs,
+    },
+    #[cfg(feature = "payload-sign")]
+    /// Sign a raw A/B OTA payload and its metadata
+    Sign {
+        input: PathBuf,
+        output: PathBuf,
+        #[command(flatten)]
+        signing: KeyArgs,
     },
 }
 
@@ -68,6 +85,8 @@ pub fn run(command: Command) -> Result<()> {
             minor_version,
             ota_metadata,
             dynamic_partitions,
+            #[cfg(feature = "payload-sign")]
+            signing,
         } => pack::run(
             &output,
             &partition,
@@ -75,7 +94,20 @@ pub fn run(command: Command) -> Result<()> {
             minor_version,
             ota_metadata.as_deref(),
             dynamic_partitions.as_deref(),
+            #[cfg(feature = "payload-sign")]
+            signing.load(OTA_TEST_KEY)?.as_ref(),
         ),
+        #[cfg(feature = "payload-sign")]
+        Command::Sign {
+            input,
+            output,
+            signing,
+        } => {
+            let key = signing
+                .load(OTA_TEST_KEY)?
+                .context("provide --key or --test-key")?;
+            sign_payload(&input, &output, &key)
+        }
         Command::List { input } => {
             let payload = open(&input)?;
             for partition in payload.partitions() {
