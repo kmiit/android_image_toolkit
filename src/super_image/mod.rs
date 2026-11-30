@@ -100,6 +100,14 @@ fn metadata_only(input: &mut (impl Read + Seek)) -> Result<bool> {
     Ok(u32::from_le_bytes(magic) == LP_METADATA_GEOMETRY_MAGIC)
 }
 
+#[cfg(feature = "dump")]
+pub(crate) fn is_sparse_super(path: &Path) -> Result<bool> {
+    let input = files::open(path)?;
+    let size = input.metadata()?.len();
+    let mut sparse = open_sparse(BufReader::new(input), size)?;
+    Ok(read_logical_partition_geometry(&mut sparse).is_ok())
+}
+
 fn with_image(
     mut input: BufReader<File>,
     slot: u32,

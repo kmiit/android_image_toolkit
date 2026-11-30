@@ -232,7 +232,7 @@ fn super_extract_uses_backup_metadata_and_parallelizes_sparse_extents() {
                 assert_eq!(fs::read(root.join(&output).join(name)).unwrap(), *bytes);
             }
         }
-        #[cfg(all(feature = "dump", feature = "sparse"))]
+        #[cfg(feature = "dump")]
         {
             let output = format!("{image}-dump");
             let result = ait(
@@ -240,10 +240,8 @@ fn super_extract_uses_backup_metadata_and_parallelizes_sparse_extents() {
                 &["dump", image, &output, "--slot", "1", "--threads", "2"],
             );
             assert!(result.status.success(), "{result:?}");
-            let mut parts = root.join(&output);
-            if sparse {
-                parts.push("super.raw.img.dump");
-            }
+            let parts = root.join(&output);
+            assert!(!parts.join("super.raw.img").exists());
             assert_eq!(fs::read(parts.join("system_a.img")).unwrap(), contents);
             assert_eq!(fs::read(parts.join("vendor_a.img")).unwrap(), vendor);
         }

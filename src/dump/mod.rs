@@ -267,9 +267,16 @@ fn identify(path: &Path, top: bool) -> Result<Option<Kind>> {
     if bytes.starts_with(b"CrAU") {
         return Ok(Some(Kind::Payload));
     }
-    #[cfg(feature = "sparse")]
+    #[cfg(any(feature = "sparse", feature = "super"))]
     if bytes.starts_with(&lp_sparse::format::SPARSE_HEADER_MAGIC.to_le_bytes()) {
+        #[cfg(feature = "super")]
+        if crate::super_image::is_sparse_super(path)? {
+            return Ok(Some(Kind::Super));
+        }
+        #[cfg(feature = "sparse")]
         return Ok(Some(Kind::Sparse));
+        #[cfg(not(feature = "sparse"))]
+        return Ok(None);
     }
     #[cfg(feature = "super")]
     if [
