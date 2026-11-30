@@ -1,6 +1,11 @@
 name: Build
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -174,9 +179,15 @@ jobs:
           path: ${{ runner.temp }}/licenses
       - name: Package binaries
         run: |
-          printf 'Corresponding source for %s is in the ait-source artifact at\n%s\n' \
-            "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            > "$RUNNER_TEMP/SOURCE.txt"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
+            printf 'Corresponding source for %s is in ait-source.tar.gz on release %s at\n%s\n' \
+              "$GITHUB_SHA" "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" \
+              > "$RUNNER_TEMP/SOURCE.txt"
+          else
+            printf 'Corresponding source for %s is in the ait-source artifact at\n%s\n' \
+              "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+              > "$RUNNER_TEMP/SOURCE.txt"
+          fi
           tar -czf "$RUNNER_TEMP/ait-$TARGET.tar.gz" \
             -C "$GITHUB_WORKSPACE/target/$TARGET/release" "$EXECUTABLE" \
             -C "$GITHUB_WORKSPACE" LICENSE -C "$RUNNER_TEMP" SOURCE.txt licenses
@@ -196,3 +207,56 @@ jobs:
           name: ait-${{ matrix.target }}-static
           path: ${{ runner.temp }}/ait-${{ matrix.target }}-static.tar.gz
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [clippy, build]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ait-*
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      - name: Publish release archives
+        shell: bash
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          shopt -s nullglob
+          assets=(ait-*.tar.gz)
+          if [[ ! -f ait-source.tar.gz ]] || (( ${#assets[@]} < 2 )); then
+            echo 'Expected source and binary release archives' >&2
+            exit 1
+          fi
+
+          tag="$GITHUB_REF_NAME"
+          prerelease=()
+          if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+- ]]; then
+            prerelease+=(--prerelease)
+          fi
+
+          if ! release=$(gh release view "$tag" --json isDraft,assets 2>/dev/null); then
+            gh release create "$tag" --verify-tag --generate-notes "${prerelease[@]}" "${assets[@]}"
+          elif [[ "$(jq -r .isDraft <<< "$release")" == true ]]; then
+            gh release upload "$tag" --clobber "${assets[@]}"
+            gh release edit "$tag" --draft=false "${prerelease[@]}"
+          else
+            missing=()
+            for asset in "${assets[@]}"; do
+              if ! jq -e --arg name "$asset" 'any(.assets[]; .name == $name)' <<< "$release" > /dev/null; then
+                missing+=("$asset")
+              fi
+            done
+            if (( ${#missing[@]} > 0 )); then
+              gh release upload "$tag" "${missing[@]}"
+            fi
+          fi

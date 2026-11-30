@@ -4,7 +4,9 @@
 
 ## 安装与构建
 
-从 GitHub Actions 的构建产物中下载对应平台的压缩包。Linux x86_64 和 aarch64 提供 glibc 与静态 musl 版本，Android arm64 提供动态与静态版本，另有 macOS x86_64、arm64 和 Windows x86_64 版本。解压后运行 `ait tools` 查看已编入的工具。 [GitHub Actions](https://github.com/kmiit/android_image_toolkit/actions/workflows/build.yml)
+从 GitHub Releases 或 GitHub Actions 的构建产物中下载对应平台的压缩包。Linux x86_64 和 aarch64 提供 glibc 与静态 musl 版本，Android arm64 提供动态与静态版本，另有 macOS x86_64、arm64 和 Windows x86_64 版本。解压后运行 `ait tools` 查看已编入的工具。 [GitHub Releases](https://github.com/kmiit/android_image_toolkit/releases) · [GitHub Actions](https://github.com/kmiit/android_image_toolkit/actions/workflows/build.yml)
+
+推送 `v*` 版本标签后，CI 在构建和 Clippy 通过时发布 GitHub Release，并附上各平台压缩包和 `ait-source.tar.gz`。`v1.2.3-rc.1` 这类标签会发成预发布版本。
 
 源码构建需要 Rust 1.100 或更新版本。默认启用的 `dtb` 会使用 C 工具链、Bison 和 Flex 构建并内嵌 `dtc` 与 `fdtoverlay`。
 
