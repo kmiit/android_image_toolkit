@@ -4,11 +4,11 @@ use anyhow::{Context, Result, ensure};
 use rsa::{PrivateKey, pkcs1::DecodeRsaPrivateKey, pkcs8::DecodePrivateKey};
 
 #[cfg(feature = "avb")]
-pub(crate) const AVB_TEST_KEY: &[u8] = include_bytes!("signing/aosp-avb-rsa4096.pem");
+pub(crate) const AVB_TEST_KEY: &[u8] = include_bytes!("aosp-avb-rsa4096.pem");
 #[cfg(feature = "payload-sign")]
-pub(crate) const OTA_TEST_KEY: &[u8] = include_bytes!("signing/aosp-ota-testkey.pk8");
+pub(crate) const OTA_TEST_KEY: &[u8] = include_bytes!("aosp-ota-testkey.pk8");
 #[cfg(feature = "payload-sign")]
-pub(crate) const OTA_TEST_CERT: &[u8] = include_bytes!("signing/aosp-ota-testkey.x509.pem");
+pub(crate) const OTA_TEST_CERT: &[u8] = include_bytes!("aosp-ota-testkey.x509.pem");
 
 /// Select a private key for image signing.
 #[derive(Clone, Debug, Default, clap::Args)]
