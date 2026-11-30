@@ -47,11 +47,11 @@ pub struct UnpackArgs {
     pub directory: PathBuf,
 }
 
-/// Extract a ZIP, TAR, TGZ or Odin TAR archive into a new directory.
+/// Extract a ZIP, TAR, compressed TAR or Odin TAR archive into a new directory.
 pub fn unpack_archive(input: &Path, output: &Path) -> Result<()> {
     let mut reader = BufReader::new(files::open(input)?);
     let format = archive::detect(input, reader.fill_buf()?)
-        .context("expected a ZIP, TAR, TGZ or Odin TAR archive")?;
+        .context("expected a ZIP, TAR, compressed TAR or Odin TAR archive")?;
     archive::unpack(input, output, format)
 }
 
@@ -397,7 +397,7 @@ fn boot_ramdisk(path: &Path) -> bool {
 
 fn decompressed_name(path: &Path) -> OsString {
     if path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
-        ["gz", "lz4", "xz", "br"]
+        ["gz", "lz4", "xz", "br", "zst", "zstd"]
             .iter()
             .any(|suffix| ext.eq_ignore_ascii_case(suffix))
     }) && let Some(stem) = path.file_stem()

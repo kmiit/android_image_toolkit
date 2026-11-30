@@ -151,6 +151,53 @@ fn odin_tar_validates_its_md5_trailer_before_publishing() {
     }
 }
 
+#[test]
+fn zstd_archive_and_nested_stream_validate_their_frames() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data = b"Zstd partition image".repeat(8192);
+    fs::write(root.join("system.img"), &data).unwrap();
+    succeeds(
+        root,
+        &[
+            "compression",
+            "compress",
+            "system.img",
+            "system.img.zst",
+            "--format",
+            "zstd",
+        ],
+    );
+    succeeds(
+        root,
+        &["compression", "decompress", "system.img.zst", "system.raw"],
+    );
+    assert_eq!(fs::read(root.join("system.raw")).unwrap(), data);
+
+    let archive = File::create(root.join("firmware.tar.zst")).unwrap();
+    let mut encoder = zstd::stream::write::Encoder::new(archive, 3).unwrap();
+    encoder.include_checksum(true).unwrap();
+    let mut archive = tar::Builder::new(encoder);
+    archive
+        .append_path_with_name(root.join("system.img.zst"), "system.img.zst")
+        .unwrap();
+    archive.into_inner().unwrap().finish().unwrap();
+    succeeds(root, &["unpack", "firmware.tar.zst", "unpacked"]);
+    assert!(root.join("unpacked/system.img.zst").is_file());
+    succeeds(root, &["dump", "firmware.tar.zst", "dumped"]);
+    assert_eq!(
+        fs::read(root.join("dumped/system.img.zst.dump/system.img")).unwrap(),
+        data
+    );
+
+    let mut data = fs::read(root.join("firmware.tar.zst")).unwrap();
+    *data.last_mut().unwrap() ^= 1;
+    fs::write(root.join("bad.tar.zst"), data).unwrap();
+    let invalid = run(root, &["unpack", "bad.tar.zst", "invalid"]);
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(!root.join("invalid").exists());
+}
+
 #[cfg(all(feature = "boot", feature = "dtb"))]
 #[test]
 fn dump_exports_device_trees_inside_the_kernel_segment() {

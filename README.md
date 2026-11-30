@@ -61,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `dump` | `dump`、`unpack` | 解包固件归档，或递归提取镜像、生成文件清单和 SHA-256 |
 | `boot` | `boot` | 解包和重打包 boot、recovery、vendor_boot、init_boot，创建 init_boot v4 |
 | `ramdisk` | `ramdisk` | 解包和打包 CPIO ramdisk，含压缩及 Android 文件元数据 |
-| `compression` | `compression` | gzip、LZ4 frame、Android legacy LZ4、XZ、Brotli 压缩和解压 |
+| `compression` | `compression` | gzip、LZ4 frame、Android legacy LZ4、XZ、Brotli、Zstd 压缩和解压 |
 | `sparse` | `sparse` | Android sparse 与 raw 双向转换，合并 sparse 分片 |
 | `dtb` | `dtb`（别名 `dtbo`） | 裸或拼接的 DTB、Android DT 表、DTS 编译、反编译及 overlay 合并 |
 | `avb` | `avb` | 检查、提取、校验和签名 AVB footer 与 VBMeta，生成 hash footer |
@@ -90,7 +90,7 @@ ait dump extracted-rom/images image-dump
 
 内核段中匹配到的附加 FDT 写入对应的 `kernel.dump/dtb/` 和 `kernel.dump/dts/`。`all_files.txt` 记录导出路径，`all_files.sha256` 记录普通文件的校验值。同名文件已存在时，清单写入 `.ait-manifests/` 或带编号的目录。
 
-`unpack` 解开线刷包的归档目录和镜像。`dump` 还会提取其中的分区和文件。两者都直接流式读取 `.tgz` 和 `.tar.gz`。
+`unpack` 解开线刷包的归档目录和镜像。`dump` 还会提取其中的分区和文件。两者都直接流式读取 gzip TAR（`.tgz`、`.tar.gz`）和 Zstd TAR（`.tzst`、`.tar.zst`、`.tar.zstd`）。
 
 目录输入保留各镜像的相对路径，在对应的 `<文件名>.dump/` 下生成工作区。输出目录也可以放在输入目录内，例如 `ait dump images images/out`。
 

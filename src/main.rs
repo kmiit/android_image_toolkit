@@ -34,7 +34,7 @@ enum Tool {
     /// Automatically extract firmware and its nested images
     Dump(ait::dump::Args),
     #[cfg(feature = "dump")]
-    /// Unpack a ZIP, TAR, TGZ or Odin TAR firmware archive
+    /// Unpack a ZIP, TAR, compressed TAR or Odin TAR firmware archive
     Unpack(ait::dump::UnpackArgs),
     #[cfg(feature = "boot")]
     /// Inspect, unpack, or repack Android boot images

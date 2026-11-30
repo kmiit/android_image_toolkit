@@ -18,6 +18,7 @@ use super::brotli;
 const LZ4_MAGIC: [u8; 4] = [0x04, 0x22, 0x4d, 0x18];
 const LEGACY_MAGIC: [u8; 4] = [0x02, 0x21, 0x4c, 0x18];
 const LEGACY_BLOCK: usize = 8 * 1024 * 1024;
+pub(crate) const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 #[cfg_attr(feature = "ramdisk", derive(serde::Serialize, serde::Deserialize))]
@@ -28,6 +29,8 @@ pub enum Format {
     Lz4,
     Lz4Legacy,
     Xz,
+    #[value(alias = "zst")]
+    Zstd,
     #[value(alias = "br")]
     Brotli,
 }
@@ -40,6 +43,7 @@ impl Format {
             Self::Lz4 => "lz4",
             Self::Lz4Legacy => "lz4-legacy",
             Self::Xz => "xz",
+            Self::Zstd => "zstd",
             Self::Brotli => "brotli",
         }
     }
@@ -54,6 +58,8 @@ impl Format {
             Self::Lz4Legacy
         } else if prefix.starts_with(b"\xfd7zXZ\0") {
             Self::Xz
+        } else if prefix.starts_with(&ZSTD_MAGIC) {
+            Self::Zstd
         } else {
             Self::Raw
         })
@@ -148,6 +154,12 @@ pub fn compress(format: Format, input: &mut impl Read, output: &mut impl Write) 
             io::copy(input, &mut encoder)?;
             encoder.finish()?;
         }
+        Format::Zstd => {
+            let mut encoder = zstd::stream::write::Encoder::new(output, 3)?;
+            encoder.include_checksum(true)?;
+            io::copy(input, &mut encoder)?;
+            encoder.finish()?;
+        }
         Format::Brotli => brotli::encode(input, output)?,
         Format::Lz4Legacy => {
             output.write_all(&LEGACY_MAGIC)?;
@@ -199,6 +211,10 @@ pub fn decompress(format: Format, input: &mut impl BufRead, output: &mut impl Wr
                 output,
             )
             .context("decode XZ stream")?;
+        }
+        Format::Zstd => {
+            let mut decoder = zstd::stream::read::Decoder::with_buffer(input)?;
+            io::copy(&mut decoder, output).context("decode Zstd stream")?;
         }
         Format::Brotli => brotli::decode(input, |decoder| {
             io::copy(decoder, output).context("decode Brotli stream")?;

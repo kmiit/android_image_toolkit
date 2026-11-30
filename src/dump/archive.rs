@@ -8,13 +8,14 @@ use anyhow::{Context, Result, bail, ensure};
 use flate2::bufread::MultiGzDecoder;
 use md5::{Digest, Md5};
 
-use crate::files;
+use crate::{compression::ZSTD_MAGIC, files};
 
 pub(super) enum Format {
     Zip,
     Tar,
     TarMd5,
     Tgz,
+    TarZstd,
 }
 
 pub(super) fn detect(path: &Path, bytes: &[u8]) -> Option<Format> {
@@ -31,11 +32,18 @@ pub(super) fn detect(path: &Path, bytes: &[u8]) -> Option<Format> {
     if bytes.get(257..262) == Some(b"ustar") {
         return Some(Format::Tar);
     }
-    let tgz = path.extension().is_some_and(|ext| {
-        ext.eq_ignore_ascii_case("tgz")
-            || (ext.eq_ignore_ascii_case("gz") && has_stem_extension(path, "tar"))
-    });
-    (tgz && bytes.starts_with(&[0x1f, 0x8b])).then_some(Format::Tgz)
+    let extension = path.extension()?;
+    if bytes.starts_with(&[0x1f, 0x8b])
+        && (extension.eq_ignore_ascii_case("tgz")
+            || (extension.eq_ignore_ascii_case("gz") && has_stem_extension(path, "tar")))
+    {
+        return Some(Format::Tgz);
+    }
+    (bytes.starts_with(&ZSTD_MAGIC)
+        && (extension.eq_ignore_ascii_case("tzst")
+            || ((extension.eq_ignore_ascii_case("zst") || extension.eq_ignore_ascii_case("zstd"))
+                && has_stem_extension(path, "tar"))))
+    .then_some(Format::TarZstd)
 }
 
 fn has_stem_extension(path: &Path, extension: &str) -> bool {
@@ -49,14 +57,22 @@ pub(super) fn unpack(input: &Path, output: &Path, format: Format) -> Result<()> 
         Format::Zip => zip(input, output),
         Format::Tar => tar(BufReader::new(files::open(input)?), output),
         Format::TarMd5 => tar_md5(input, output),
-        Format::Tgz => {
-            let mut gzip = MultiGzDecoder::new(BufReader::new(files::open(input)?));
-            tar(&mut gzip, output)?;
-            // The TAR end marker can precede the gzip checksum.
-            io::copy(&mut gzip, &mut io::sink())?;
-            Ok(())
-        }
+        Format::Tgz => tar_compressed(
+            MultiGzDecoder::new(BufReader::new(files::open(input)?)),
+            output,
+        ),
+        Format::TarZstd => tar_compressed(
+            zstd::stream::read::Decoder::with_buffer(BufReader::new(files::open(input)?))?,
+            output,
+        ),
     })
+}
+
+fn tar_compressed(mut input: impl Read, output: &Path) -> Result<()> {
+    tar(&mut input, output)?;
+    // The TAR end marker can precede the compressed stream's checksum.
+    io::copy(&mut input, &mut io::sink())?;
+    Ok(())
 }
 
 fn tar_md5(input: &Path, output: &Path) -> Result<()> {
