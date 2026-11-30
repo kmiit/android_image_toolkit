@@ -276,3 +276,36 @@ fn init_boot_builds_a_v4_ramdisk_only_image_and_round_trips() {
     assert!(!invalid.status.success());
     assert!(!dir.join("invalid.img").exists());
 }
+
+#[cfg(feature = "boot")]
+#[test]
+fn boot_repack_preserves_trailing_data_but_omits_the_v4_signature() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let tail = b"vendor trailing data";
+    let mut unsigned = vec![0; 8192];
+    unsigned[..8].copy_from_slice(b"ANDROID!");
+    unsigned[12..16].copy_from_slice(&4u32.to_le_bytes());
+    unsigned[20..24].copy_from_slice(&1584u32.to_le_bytes());
+    unsigned[40..44].copy_from_slice(&4u32.to_le_bytes());
+    unsigned[4096..4100].copy_from_slice(b"test");
+
+    let mut signed = unsigned.clone();
+    signed[1580..1584].copy_from_slice(&4u32.to_le_bytes());
+    signed.extend_from_slice(b"sign");
+    signed.resize(12288, 0);
+    signed.extend_from_slice(tail);
+    unsigned.extend_from_slice(tail);
+
+    for (name, image) in [
+        ("signed", signed.as_slice()),
+        ("unsigned", unsigned.as_slice()),
+    ] {
+        fs::write(dir.join(format!("{name}.img")), image).unwrap();
+        succeeds(dir, &["boot", "unpack", &format!("{name}.img"), name]);
+        assert_eq!(fs::read(dir.join(name).join("trailing.bin")).unwrap(), tail);
+        let output = format!("{name}-rebuilt.img");
+        succeeds(dir, &["boot", "repack", name, &output]);
+        assert_eq!(fs::read(dir.join(output)).unwrap(), unsigned);
+    }
+}

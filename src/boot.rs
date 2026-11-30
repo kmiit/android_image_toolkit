@@ -720,6 +720,7 @@ fn repack(
     header
         .model
         .write(&mut io::Cursor::new(&mut header.bytes))?;
+    let trailing = Payload::read(directory.join("trailing.bin"), false)?;
 
     files::write(path, |output| {
         output.write_all(&header.bytes)?;
@@ -738,7 +739,6 @@ fn repack(
             pad(output, *size, header.page_size)?;
         }
         if let Some((input, footer, len)) = &mut original {
-            let trailing = Payload::read(directory.join("trailing.bin"), false)?;
             if offset > footer.original_size {
                 ensure!(
                     trailing.size == 0 && data_end <= footer.original_size,
@@ -749,6 +749,8 @@ fn repack(
                 trailing.write(output)?;
             }
             restore_avb(input, output, footer.original_size, *len)?;
+        } else {
+            trailing.write(output)?;
         }
         Ok(())
     })?;
@@ -758,9 +760,6 @@ fn repack(
         }
         if directory.join("avb_footer.bin").exists() {
             eprintln!("ait: omitted the original AVB footer and VBMeta");
-        }
-        if directory.join("trailing.bin").exists() {
-            eprintln!("ait: omitted trailing boot image data");
         }
     }
     Ok(())
