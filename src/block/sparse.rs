@@ -13,7 +13,10 @@ use lp_sparse::format::{
 };
 use zerocopy::FromBytes;
 
-use crate::files;
+use crate::{
+    files,
+    progress::{self, Counter, Unit},
+};
 
 #[cfg(feature = "sparse")]
 #[derive(clap::Subcommand)]
@@ -141,6 +144,11 @@ fn scan(path: &Path, mut output: Option<&mut File>) -> Result<Summary> {
     let total_blocks = header.total_blks.get();
     let chunks = header.total_chunks.get();
     let checksum = header.image_checksum.get();
+    let progress = progress::count(
+        format_args!("Processing sparse image {path:?}"),
+        Unit::Bytes,
+        Some(u64::from(total_blocks) * u64::from(block_size)),
+    );
     ensure!(
         usize::from(header_size) >= SPARSE_HEADER_SIZE
             && usize::from(chunk_size) >= CHUNK_HEADER_SIZE,
@@ -192,6 +200,7 @@ fn scan(path: &Path, mut output: Option<&mut File>) -> Result<Summary> {
                         output.write_all(&packet[..len])?;
                     }
                     remaining -= len as u64;
+                    progress.advance(len as u64);
                 }
             }
             FILL if blocks > 0 && payload == 4 => {
@@ -200,7 +209,9 @@ fn scan(path: &Path, mut output: Option<&mut File>) -> Result<Summary> {
                 input.read_exact(&mut word)?;
                 repeated_crc(&mut hash, &word, size);
                 if let Some(output) = output.as_deref_mut() {
-                    write_fill(output, &mut packet, &word, size)?;
+                    write_fill(output, &mut packet, &word, size, &progress)?;
+                } else {
+                    progress.advance(size);
                 }
             }
             HOLE if blocks > 0 && payload == 0 => {
@@ -209,6 +220,7 @@ fn scan(path: &Path, mut output: Option<&mut File>) -> Result<Summary> {
                 if let Some(output) = output.as_deref_mut() {
                     output.seek(SeekFrom::Start(expanded_blocks * u64::from(block_size)))?;
                 }
+                progress.advance(size);
             }
             CRC if blocks == 0 && payload == 4 => {
                 counts[3] += 1;
@@ -267,12 +279,19 @@ fn repeated_crc(hash: &mut Hasher, word: &[u8; 4], size: u64) {
     }
 }
 
-fn write_fill(file: &mut File, packet: &mut [u8], word: &[u8; 4], mut size: u64) -> io::Result<()> {
+fn write_fill(
+    file: &mut File,
+    packet: &mut [u8],
+    word: &[u8; 4],
+    mut size: u64,
+    progress: &Counter,
+) -> io::Result<()> {
     packet.as_chunks_mut::<4>().0.fill(*word);
     while size > 0 {
         let count = size.min(packet.len() as u64) as usize;
         file.write_all(&packet[..count])?;
         size -= count as u64;
+        progress.advance(count as u64);
     }
     Ok(())
 }
@@ -293,6 +312,16 @@ fn encode(path: &Path, output: &mut File, block_size: u32, crc: bool) -> Result<
         usize::try_from(size).is_ok(),
         "raw input exceeds the host's address width"
     );
-    lp_sparse::writer::encode_raw_to_sparse(&mut input, output, block_size, crc)?;
+    let progress = progress::count(
+        format_args!("Reading raw image {path:?}"),
+        Unit::Bytes,
+        None,
+    );
+    lp_sparse::writer::encode_raw_to_sparse(
+        &mut progress.track(&mut input),
+        output,
+        block_size,
+        crc,
+    )?;
     Ok(())
 }

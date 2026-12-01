@@ -15,7 +15,10 @@ use unpayload::metadata::{
     InstallOperation, OperationType, PartitionInfo, PartitionUpdate,
 };
 
-use crate::files;
+use crate::{
+    files,
+    progress::{self, Unit},
+};
 
 use super::ota;
 
@@ -93,6 +96,7 @@ pub fn run(
     compressed.rewind()?;
 
     let mut write_data = |output: &mut dyn Write| -> Result<()> {
+        let progress = progress::count("Writing OTA payload data", Unit::Bytes, Some(blob_offset));
         for (image, partition) in images.iter_mut().zip(&manifest.partitions) {
             image.rewind()?;
             for operation in &partition.operations {
@@ -106,6 +110,7 @@ pub fn run(
                             == length,
                         "truncated staged compressed data"
                     );
+                    progress.advance(length);
                     continue;
                 }
                 let chunk = &mut buffer[..size];
@@ -131,6 +136,7 @@ pub fn run(
                 );
                 if !copied {
                     output.write_all(chunk)?;
+                    progress.advance(size as u64);
                 }
             }
             ensure!(
@@ -319,6 +325,11 @@ fn describe(
     zero_allowed: bool,
 ) -> Result<PartitionUpdate> {
     let size = raw_size(image)?;
+    let progress = progress::count(
+        format_args!("Preparing OTA partition {name:?}"),
+        Unit::Bytes,
+        Some(size),
+    );
     let mut source = source
         .map(|(image, bytes)| -> Result<_> {
             Ok((
@@ -402,16 +413,23 @@ fn describe(
             start = end;
         }
         offset += length;
+        progress.advance(length);
     }
     let old_partition_info = source
         .map(|(source_size, mut hash, source, buffer)| -> Result<_> {
             let mut remaining = source_size.saturating_sub(size);
+            let progress = progress::count(
+                format_args!("Hashing remaining source data for {name:?}"),
+                Unit::Bytes,
+                Some(remaining),
+            );
             while remaining > 0 {
                 let length = remaining.min(buffer.len() as u64) as usize;
                 let bytes = &mut buffer[..length];
                 source.read_exact(bytes)?;
                 hash.update(&*bytes);
                 remaining -= length as u64;
+                progress.advance(length as u64);
             }
             ensure!(
                 source.read(&mut buffer[..1])? == 0,

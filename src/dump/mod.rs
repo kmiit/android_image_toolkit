@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::{
     compression::{self, Format},
-    files,
+    files, progress,
 };
 
 mod archive;
@@ -118,6 +118,7 @@ impl Args {
 
     /// Extract the firmware into a new directory and write its file manifests.
     pub fn run(&self) -> Result<()> {
+        progress::stage(format_args!("Identifying firmware {:?}", self.input));
         if self.input.metadata()?.is_dir() {
             let source = self.input.canonicalize()?;
             let parent = self
@@ -149,6 +150,7 @@ impl Args {
 
     fn expand(&self, input: &Path, output: &Path, kind: Kind, layer: usize) -> Result<()> {
         ensure!(layer < MAX_LAYERS, "too many layers of nested firmware");
+        progress::stage(format_args!("Extracting {input:?}"));
         let boot_parts = match &kind {
             #[cfg(feature = "boot")]
             Kind::Boot => true,
@@ -159,8 +161,13 @@ impl Args {
             Kind::Compressed(format) => files::directory(output, |out| {
                 let mut input_file = BufReader::new(files::open(input)?);
                 let file = out.join(decompressed_name(input));
+                let progress = progress::count(
+                    format_args!("Decompressing {input:?}"),
+                    progress::Unit::Bytes,
+                    Some(input_file.get_ref().metadata()?.len()),
+                );
                 files::write(&file, |output| {
-                    compression::decompress(format, &mut input_file, output)
+                    compression::decompress(format, &mut progress.track(&mut input_file), output)
                 })
             })?,
             #[cfg(feature = "sparse")]
@@ -220,6 +227,7 @@ impl Args {
     }
 
     fn scan(&self, directory: &Path, layer: usize, boot_parts: bool) -> Result<()> {
+        progress::stage(format_args!("Inspecting extracted files in {directory:?}"));
         let mut directories = vec![directory.to_owned()];
         while let Some(directory) = directories.pop() {
             // Collect the original entries before creating any nested workspaces.
@@ -265,6 +273,7 @@ impl Args {
                         workspace_path(&directory, &entry.file_name(), kind.partition_name(&path))?;
                     self.expand(&path, &output, kind, layer)
                         .with_context(|| format!("dump {}", path.display()))?;
+                    progress::stage(format_args!("Inspecting extracted files in {directory:?}"));
                 }
             }
             #[cfg(any(feature = "sparse", feature = "super"))]
@@ -455,6 +464,11 @@ fn decompressed_name(path: &Path) -> OsString {
 }
 
 fn copy_tree(source: &Path, destination: &Path, output: &Path) -> Result<()> {
+    let progress = progress::count(
+        format_args!("Copying input directory {source:?}"),
+        progress::Unit::Bytes,
+        None,
+    );
     let mut directories = vec![(source.to_owned(), destination.to_owned())];
     while let Some((source, destination)) = directories.pop() {
         for entry in fs::read_dir(source)? {
@@ -474,7 +488,11 @@ fn copy_tree(source: &Path, destination: &Path, output: &Path) -> Result<()> {
                 File::create_new(&path)?
                     .write_all(fs::read_link(source)?.as_os_str().as_encoded_bytes())?;
             } else {
-                io::copy(&mut files::open(&source)?, &mut File::create_new(&path)?)?;
+                progress.copy(
+                    &mut files::open(&source)?,
+                    &mut File::create_new(&path)?,
+                    u64::MAX,
+                )?;
             }
         }
     }

@@ -5,7 +5,9 @@ use std::io::{Read, Seek, SeekFrom};
 
 use anyhow::Result;
 
-use crate::files;
+#[cfg(feature = "boot")]
+use crate::progress::Unit;
+use crate::{files, progress};
 
 pub(super) fn named_entries(image: &Path, directory: &Path) -> Result<()> {
     let table = directory.join("header.bin").try_exists()?;
@@ -32,6 +34,9 @@ pub(super) fn named_entries(image: &Path, directory: &Path) -> Result<()> {
             continue;
         };
 
+        progress::stage(format_args!(
+            "Exporting device tree entry {index} from {image:?}"
+        ));
         write_tree(directory, u64::from(index) + 1, tree)?;
     }
     Ok(())
@@ -44,6 +49,11 @@ pub(crate) fn kernel_entries(path: &Path, directory: &Path) -> Result<()> {
     }
     let mut input = files::open(path)?;
     let len = input.metadata()?.len();
+    let progress = progress::count(
+        "Scanning kernel for embedded device trees",
+        Unit::Bytes,
+        Some(len),
+    );
     let magic = super::FDT_MAGIC.to_be_bytes();
     let mut scan = vec![0; 64 * 1024 + magic.len() - 1];
     let mut blob = Vec::new();
@@ -78,8 +88,11 @@ pub(crate) fn kernel_entries(path: &Path, directory: &Path) -> Result<()> {
             }
         }
         // Keep a three-byte overlap for magic values crossing the read boundary.
-        start = next.max(start + (count - magic.len() + 1) as u64);
+        let end = next.max(start + (count - magic.len() + 1) as u64);
+        progress.advance(end - start);
+        start = end;
     }
+    progress.advance(len - start);
     Ok(())
 }
 

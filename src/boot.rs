@@ -506,6 +506,11 @@ impl Payload {
     }
 
     fn hash(&self, hash: &mut Sha1) -> Result<()> {
+        let progress = crate::progress::count(
+            format_args!("Hashing boot section {:?}", self.path),
+            crate::progress::Unit::Bytes,
+            Some(self.size),
+        );
         if self.size > 0 {
             let mut input = self.open()?;
             let mut buf = [0; 65536];
@@ -515,6 +520,7 @@ impl Payload {
                 input.read_exact(&mut buf[..count])?;
                 hash.update(&buf[..count]);
                 remaining -= count as u64;
+                progress.advance(count as u64);
             }
         }
         hash.update((self.size as u32).to_le_bytes());
@@ -840,6 +846,11 @@ fn restore_avb(
     );
     original.rewind()?;
     output.rewind()?;
+    let progress = crate::progress::count(
+        "Comparing boot payload and restoring AVB data",
+        crate::progress::Unit::Bytes,
+        Some(partition_size),
+    );
     let mut left = original_size;
     let mut before = [0; 65536];
     let mut after = [0; 65536];
@@ -853,6 +864,7 @@ fn restore_avb(
             original_size - left
         );
         left -= count as u64;
+        progress.advance(count as u64);
     }
 
     let mut left = partition_size - original_size;
@@ -866,6 +878,7 @@ fn restore_avb(
             output.write_all(bytes)?;
         }
         left -= count as u64;
+        progress.advance(count as u64);
     }
     output.set_len(partition_size)?;
     Ok(())

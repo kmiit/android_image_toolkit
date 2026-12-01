@@ -8,8 +8,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use clap::builder::{OsStringValueParser, TypedValueParser};
 use liblp::{
-    BlockDeviceInfo, LP_DEFAULT_GROUP, LP_PARTITION_ATTR_READONLY, LP_PARTITION_ATTR_SLOT_SUFFIXED,
-    LpMetadata, MetadataBuilder, PartitionGroup, write_to_image_file,
+    BlockDeviceInfo, ImageBuilder, LP_DEFAULT_GROUP, LP_PARTITION_ATTR_READONLY,
+    LP_PARTITION_ATTR_SLOT_SUFFIXED, LpMetadata, MetadataBuilder, PartitionGroup,
 };
 use lp_sparse::is_sparse_image;
 
@@ -256,14 +256,17 @@ fn write_image(
     images: &HashMap<String, PathBuf>,
     sparse: bool,
 ) -> Result<()> {
-    files::write_named(output, |output| {
-        write_to_image_file(
-            output.path(),
+    files::write_named(output, |temporary| {
+        crate::progress::stage(format_args!("Building super image layout for {output:?}"));
+        let mut builder = ImageBuilder::new(
             metadata,
             metadata.geometry.logical_block_size,
             images,
             sparse,
         )?;
+        builder.build()?;
+        crate::progress::stage(format_args!("Writing super image {output:?}"));
+        builder.export(temporary.path())?;
         Ok(())
     })
 }

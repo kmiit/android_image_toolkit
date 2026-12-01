@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -83,8 +83,11 @@ pub fn sign_ota_zip(
     certificate: &Certificate,
 ) -> Result<()> {
     let mut input = files::open(input)?;
+    let len = input.metadata()?.len();
+    let progress =
+        crate::progress::count("Copying OTA ZIP", crate::progress::Unit::Bytes, Some(len));
     files::write(output, |output| {
-        io::copy(&mut input, output)?;
+        progress.copy(&mut input, output, u64::MAX)?;
         sign_file(output, key, certificate)
     })
 }
@@ -211,6 +214,11 @@ fn add_certificate(file: &mut File, certificate: &Certificate) -> Result<()> {
 }
 
 fn digest<D: Digest>(mut source: impl Read, mut remaining: u64) -> Result<Vec<u8>> {
+    let progress = crate::progress::count(
+        "Hashing OTA ZIP for signing",
+        crate::progress::Unit::Bytes,
+        Some(remaining),
+    );
     let mut digest = D::new();
     let mut buffer = [0u8; 128 * 1024];
     while remaining > 0 {
@@ -218,6 +226,7 @@ fn digest<D: Digest>(mut source: impl Read, mut remaining: u64) -> Result<Vec<u8
         source.read_exact(&mut buffer[..count])?;
         digest.update(&buffer[..count]);
         remaining -= count as u64;
+        progress.advance(count as u64);
     }
     Ok(digest.finalize().to_vec())
 }

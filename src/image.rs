@@ -26,8 +26,13 @@ pub fn check_range(offset: u64, size: u64, len: u64, name: &str) -> Result<()> {
 }
 
 pub fn copy_exact(input: &mut impl Read, output: &mut impl Write, len: u64) -> Result<()> {
+    let progress = crate::progress::count(
+        "Copying image data",
+        crate::progress::Unit::Bytes,
+        Some(len),
+    );
     ensure!(
-        io::copy(&mut input.take(len), output)? == len,
+        progress.copy(input, output, len)? == len,
         "unexpected end of input"
     );
     Ok(())

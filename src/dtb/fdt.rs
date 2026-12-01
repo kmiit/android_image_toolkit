@@ -8,7 +8,11 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use dtoolkit::{Node, fdt::Fdt};
 
-use crate::{avb::FooterHeader, files};
+use crate::{
+    avb::FooterHeader,
+    files,
+    progress::{self, Unit},
+};
 
 #[cfg(not(windows))]
 const DTC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ait-dtc"));
@@ -57,7 +61,8 @@ fn read_image(mut input: File) -> Result<Vec<u8>> {
     let size = footer.map_or(len, |footer| footer.original_size());
     input.rewind()?;
     let mut bytes = Vec::new();
-    input.take(size).read_to_end(&mut bytes)?;
+    let progress = progress::count("Reading flattened device trees", Unit::Bytes, Some(size));
+    progress.track(input.take(size)).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 == size, "truncated FDT image");
     Ok(bytes)
 }
@@ -124,11 +129,17 @@ pub(super) fn extract(
 
 pub(super) fn unpack(input: File, directory: &Path) -> Result<()> {
     let bytes = read_image(input)?;
+    progress::stage("Parsing flattened device trees");
     let entries = blobs(&bytes)?;
+    let progress = progress::count(
+        format_args!("Unpacking device trees into {directory:?}"),
+        Unit::Bytes,
+        Some(bytes.len() as u64),
+    );
     files::directory(directory, |directory| {
         for (index, entry) in entries.iter().enumerate() {
-            let mut output = File::create_new(directory.join(format!("dtb.{index}")))?;
-            output.write_all(entry.stored)?;
+            let output = File::create_new(directory.join(format!("dtb.{index}")))?;
+            progress.track(output).write_all(entry.stored)?;
         }
         Ok(())
     })
@@ -148,6 +159,11 @@ pub(super) fn repack(directory: &Path, output: &Path) -> Result<()> {
     }
     paths.sort_unstable_by_key(|(index, _)| *index);
     ensure!(!paths.is_empty(), "workspace has no dtb.N entries");
+    let progress = progress::count(
+        format_args!("Repacking device trees from {directory:?}"),
+        Unit::Items("entries"),
+        Some(paths.len() as u64),
+    );
     files::write(output, |output| {
         let mut bytes = Vec::new();
         for (expected, (index, path)) in paths.into_iter().enumerate() {
@@ -166,6 +182,7 @@ pub(super) fn repack(directory: &Path, output: &Path) -> Result<()> {
                 path.display()
             );
             output.write_all(&bytes)?;
+            progress.advance(1);
         }
         Ok(())
     })
@@ -179,6 +196,7 @@ pub(super) fn compile(
     boot_cpu: Option<u32>,
     sort: bool,
 ) -> Result<()> {
+    progress::stage(format_args!("Compiling device tree source {input:?}"));
     execute(input, output, ["dts", "dtb"], |command| {
         for directory in includes {
             command.arg("-i").arg(tool_path(directory));
@@ -196,6 +214,7 @@ pub(super) fn compile(
 }
 
 pub(super) fn decompile(bytes: &[u8], output: &Path, sort: bool) -> Result<()> {
+    progress::stage(format_args!("Decompiling device tree into {output:?}"));
     let mut input = tempfile::NamedTempFile::new()?;
     input.write_all(bytes)?;
     execute(input.path(), output, ["dtb", "dts"], |command| {
@@ -243,6 +262,7 @@ pub(super) fn apply(
             command.arg(tool_path(&temporary));
             sources.push(path);
         }
+        progress::stage("Applying device tree overlays");
         let status = command
             .stdin(Stdio::null())
             .stdout(output.try_clone()?)

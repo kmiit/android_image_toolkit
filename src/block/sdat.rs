@@ -7,7 +7,11 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use lzma_rust2::{XzOptions, XzReader, XzWriter};
 
-use crate::{compression::brotli, files};
+use crate::{
+    compression::brotli,
+    files,
+    progress::{self, Unit},
+};
 
 const BLOCK_SIZE: u64 = 4096;
 
@@ -90,17 +94,22 @@ pub fn pack(image: &Path, directory: &Path, partition: &str, format: Format) -> 
         Format::Brotli => ".new.dat.br",
         Format::Xz => ".new.dat.xz",
     };
+    let progress = progress::count(
+        format_args!("Packing block OTA image {image:?}"),
+        Unit::Bytes,
+        Some(size),
+    );
     files::directory(directory, |directory| {
         let mut data = File::create_new(directory.join(format!("{partition}{suffix}")))?;
         let mut image = input.by_ref().take(size);
         match format {
             Format::Raw => {
-                io::copy(&mut image, &mut data)?;
+                progress.copy(&mut image, &mut data, size)?;
             }
-            Format::Brotli => brotli::encode(&mut image, &mut data)?,
+            Format::Brotli => brotli::encode(&mut progress.track(&mut image), &mut data)?,
             Format::Xz => {
                 let mut encoder = XzWriter::new(&mut data, XzOptions::with_preset(3))?;
-                io::copy(&mut image, &mut encoder)?;
+                io::copy(&mut progress.track(&mut image), &mut encoder)?;
                 encoder.finish()?;
             }
         }
@@ -129,15 +138,25 @@ pub fn reconstruct(
     });
     let transfer_list = BufReader::new(files::open(transfer_list)?);
     let mut data = files::open(new_data)?;
+    let total = match format {
+        Format::Raw => Some(data.metadata()?.len()),
+        _ => None,
+    };
+    let progress = progress::count(
+        format_args!("Reconstructing block OTA image from {new_data:?}"),
+        Unit::Bytes,
+        total,
+    );
     files::write(output, |output| match format {
-        Format::Raw => unpack(transfer_list, &mut data, output),
-        Format::Brotli => {
-            brotli::decode(&mut data, |decoder| unpack(transfer_list, decoder, output))
-        }
+        Format::Raw => unpack(transfer_list, &mut data, output, &progress),
+        Format::Brotli => brotli::decode(&mut data, |decoder| {
+            unpack(transfer_list, decoder, output, &progress)
+        }),
         Format::Xz => unpack(
             transfer_list,
             &mut XzReader::new(BufReader::new(data), true),
             output,
+            &progress,
         ),
     })
 }
@@ -154,7 +173,12 @@ enum Action {
     Clear,
 }
 
-fn unpack(list: impl BufRead, data: &mut impl Read, output: &mut File) -> Result<()> {
+fn unpack(
+    list: impl BufRead,
+    data: &mut impl Read,
+    output: &mut File,
+    progress: &progress::Counter,
+) -> Result<()> {
     let mut lines = list.lines();
     let version = header_number(&mut lines, "transfer list version")?;
     ensure!(
@@ -211,7 +235,7 @@ fn unpack(list: impl BufRead, data: &mut impl Read, output: &mut File) -> Result
                     output.seek(SeekFrom::Start(start))?;
                     let size = end - start;
                     ensure!(
-                        io::copy(&mut data.by_ref().take(size), output)? == size,
+                        progress.copy(data, output, size)? == size,
                         "line {number}: truncated new data"
                     );
                     written_end = written_end.max(end);

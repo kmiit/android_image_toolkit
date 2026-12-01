@@ -8,7 +8,11 @@ use anyhow::{Context, Result, bail, ensure};
 use flate2::bufread::MultiGzDecoder;
 use md5::{Digest, Md5};
 
-use crate::{compression::ZSTD_MAGIC, files};
+use crate::{
+    compression::ZSTD_MAGIC,
+    files,
+    progress::{self, Unit},
+};
 
 pub(super) enum Format {
     Zip,
@@ -59,6 +63,7 @@ fn has_stem_extension(path: &Path, extension: &str) -> bool {
 }
 
 pub(super) fn unpack(input: &Path, output: &Path, format: Format) -> Result<()> {
+    progress::stage(format_args!("Opening archive {input:?}"));
     files::directory(output, |output| match format {
         Format::Zip => zip(input, output),
         Format::Tar => tar(BufReader::new(files::open(input)?), output),
@@ -79,7 +84,8 @@ pub(super) fn unpack(input: &Path, output: &Path, format: Format) -> Result<()> 
 fn tar_compressed(mut input: impl Read, output: &Path) -> Result<()> {
     tar(&mut input, output)?;
     // The TAR end marker can precede the compressed stream's checksum.
-    io::copy(&mut input, &mut io::sink())?;
+    let progress = progress::count("Checking compressed TAR trailer", Unit::Bytes, None);
+    io::copy(&mut progress.track(&mut input), &mut io::sink())?;
     Ok(())
 }
 
@@ -132,7 +138,12 @@ fn tar_md5(input: &Path, output: &Path) -> Result<()> {
         digest: Md5::new(),
     };
     tar(&mut input, output)?;
-    io::copy(&mut input, &mut io::sink())?;
+    let progress = progress::count(
+        "Validating Odin TAR checksum",
+        Unit::Bytes,
+        Some(input.inner.limit()),
+    );
+    io::copy(&mut progress.track(&mut input), &mut io::sink())?;
     ensure!(input.inner.limit() == 0, "truncated Odin TAR archive");
     ensure!(
         input.digest.finalize().as_slice() == expected,
@@ -156,6 +167,10 @@ impl<R: Read> Read for Md5Reader<R> {
 
 fn zip(input: &Path, output: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(BufReader::new(files::open(input)?))?;
+    let total = archive
+        .decompressed_size()
+        .and_then(|size| u64::try_from(size).ok());
+    let progress = progress::count(format_args!("Extracting ZIP {input:?}"), Unit::Bytes, total);
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let name = entry.enclosed_name().context("unsafe ZIP entry path")?;
@@ -165,7 +180,7 @@ fn zip(input: &Path, output: &Path) -> Result<()> {
         } else {
             // ZIP symlink bodies already contain the target path.
             let mut file = create_file(&path)?;
-            let size = io::copy(&mut entry, &mut file)?;
+            let size = io::copy(&mut entry, &mut progress.track(&mut file))?;
             ensure!(
                 size == entry.size(),
                 "incorrect ZIP entry size for {name:?}"
@@ -180,6 +195,12 @@ fn seven_zip(input: &Path, output: &Path) -> Result<()> {
     use sevenz_rust2::{ArchiveEntry, ArchiveReader, Error, Password};
 
     let mut archive = ArchiveReader::new(BufReader::new(files::open(input)?), Password::empty())?;
+    let total = archive
+        .archive()
+        .files
+        .iter()
+        .try_fold(0u64, |total, entry| total.checked_add(entry.size));
+    let progress = progress::count(format_args!("Extracting 7z {input:?}"), Unit::Bytes, total);
     let extract = |entry: &ArchiveEntry, data: &mut dyn Read| -> Result<()> {
         ensure!(
             !entry.is_anti_item,
@@ -190,7 +211,7 @@ fn seven_zip(input: &Path, output: &Path) -> Result<()> {
         if entry.is_directory {
             fs::create_dir_all(&path)?;
         } else {
-            let size = io::copy(data, &mut create_file(&path)?)?;
+            let size = io::copy(data, &mut progress.track(create_file(&path)?))?;
             ensure!(
                 size == entry.size,
                 "incorrect 7z entry size for {:?}",
@@ -210,6 +231,7 @@ fn seven_zip(input: &Path, output: &Path) -> Result<()> {
 
 fn tar(input: impl Read, output: &Path) -> Result<()> {
     let mut archive = tar::Archive::new(input);
+    let progress = progress::count("Extracting TAR archive", Unit::Bytes, None);
     let mut links = Vec::new();
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -221,13 +243,13 @@ fn tar(input: impl Read, output: &Path) -> Result<()> {
             let target = entry
                 .link_name_bytes()
                 .context("missing TAR symlink target")?;
-            create_file(&path)?.write_all(&target)?;
+            progress.track(create_file(&path)?).write_all(&target)?;
         } else if kind.is_hard_link() {
             let target = entry.link_name()?.context("missing TAR hardlink target")?;
             links.push((path, output.join(relative(&target)?)));
         } else if kind.is_file() || kind.is_contiguous() || kind.is_gnu_sparse() {
             let mut output = create_file(&path)?;
-            let size = io::copy(&mut entry, &mut output)?;
+            let size = io::copy(&mut entry, &mut progress.track(&mut output))?;
             ensure!(
                 size == entry.size(),
                 "truncated TAR entry {}",

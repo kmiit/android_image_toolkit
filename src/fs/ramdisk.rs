@@ -56,9 +56,14 @@ pub enum Command {
 pub fn run(command: Command) -> Result<()> {
     match command {
         Command::Info { archive } => {
-            let (mut input, format) = decoded(&archive)?;
+            let (input, format) = decoded(&archive)?;
             println!("Compression: {}", format.name());
-            scan(&mut input, None, &mut Layout::default())?;
+            let progress = crate::progress::count(
+                "Reading CPIO archive",
+                crate::progress::Unit::Bytes,
+                Some(input.get_ref().metadata()?.len()),
+            );
+            scan(&mut progress.track(input), None, &mut Layout::default())?;
             Ok(())
         }
         Command::Unpack {
@@ -78,12 +83,18 @@ pub fn run(command: Command) -> Result<()> {
 }
 
 pub fn unpack(archive: &Path, directory: &Path, portable: bool, mount_point: String) -> Result<()> {
-    let (mut input, format) = decoded(archive)?;
+    let (input, format) = decoded(archive)?;
     files::directory(directory, |directory| {
         let root = directory.join("root");
         fs::create_dir(&root)?;
         let mut layout = Layout::for_unpack(portable);
-        let entries = scan(&mut input, Some(&root), &mut layout)?;
+        let progress = crate::progress::count(
+            "Extracting CPIO archive",
+            crate::progress::Unit::Bytes,
+            Some(input.get_ref().metadata()?.len()),
+        );
+        let entries = scan(&mut progress.track(input), Some(&root), &mut layout)?;
+        crate::progress::stage("Writing ramdisk metadata");
         let entries = export_metadata(directory, &mount_point, entries)?;
         let mut metadata = File::create_new(directory.join("metadata.json"))?;
         serde_json::to_writer_pretty(
@@ -173,7 +184,12 @@ fn decoded(path: &Path) -> Result<(BufReader<File>, Format)> {
         return Ok((input, format));
     }
     let mut output = tempfile::tempfile()?;
-    compression::decompress(format, &mut input, &mut output)?;
+    let progress = crate::progress::count(
+        format_args!("Decompressing ramdisk {path:?}"),
+        crate::progress::Unit::Bytes,
+        Some(input.get_ref().metadata()?.len()),
+    );
+    compression::decompress(format, &mut progress.track(&mut input), &mut output)?;
     output.rewind()?;
     Ok((BufReader::new(output), format))
 }
@@ -493,6 +509,7 @@ fn pack(
     format: Option<Format>,
     mut policy: Policy,
 ) -> Result<()> {
+    crate::progress::stage(format_args!("Scanning ramdisk tree {directory:?}"));
     let (root, manifest) = if tree {
         (
             directory.to_owned(),
@@ -595,7 +612,12 @@ fn pack(
         let mut plain = tempfile::tempfile()?;
         write_cpio(&root, &entries, &manifest.layout, &mut plain)?;
         plain.rewind()?;
-        compression::compress(format, &mut BufReader::new(plain), output)
+        let progress = crate::progress::count(
+            "Compressing ramdisk archive",
+            crate::progress::Unit::Bytes,
+            Some(plain.metadata()?.len()),
+        );
+        compression::compress(format, &mut progress.track(BufReader::new(plain)), output)
     })
 }
 
@@ -669,6 +691,11 @@ fn write_cpio(
         }
     }
 
+    let progress = crate::progress::count(
+        "Writing CPIO archive",
+        crate::progress::Unit::Items("entries"),
+        Some(entries.len() as u64),
+    );
     let mut output = BufWriter::new(output);
     for (index, (entry, meta)) in entries.iter().enumerate() {
         let regular = meta.as_ref().filter(|_| entry.kind() == S_IFREG);
@@ -714,6 +741,7 @@ fn write_cpio(
             );
         }
         output.write_all(&[0; 3][..padding(size as usize)])?;
+        progress.advance(1);
     }
     write_entry(
         &mut output,

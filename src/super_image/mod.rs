@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    io::{BufReader, Read, Seek, SeekFrom, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     thread,
@@ -19,7 +19,10 @@ use lp_sparse::{
 };
 use rayon::prelude::*;
 
-use crate::files;
+use crate::{
+    files,
+    progress::{self, Counter, Unit},
+};
 
 mod pack;
 
@@ -115,6 +118,7 @@ pub fn unpack(
     partitions: &[String],
     threads: Option<NonZeroUsize>,
 ) -> Result<()> {
+    progress::stage(format_args!("Reading super image metadata from {image:?}"));
     crate::block::require_complete_sparse(image)?;
     let mut input = BufReader::new(files::open(image)?);
     ensure!(
@@ -360,12 +364,31 @@ fn extract(
         .or_else(|| thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get)
         .min(jobs.len());
+    let bytes = jobs
+        .iter()
+        .flat_map(|part| extents(metadata, part))
+        .try_fold(0u64, |size, extent| {
+            size.checked_add(extent.num_sectors.checked_mul(LP_SECTOR_SIZE)?)
+        });
+    let progress = progress::count(
+        format_args!("Extracting super partitions from {image:?}"),
+        Unit::Bytes,
+        bytes,
+    );
     files::directory(directory, |directory| {
         let extract = |&part: &&LpMetadataPartition| -> Result<()> {
             let mut input = files::open(image)?;
             let mut output = File::create_new(directory.join(format!("{}.img", part.name)))?;
-            write_partition(metadata, part, &mut input, image_size, chunks, &mut output)
-                .with_context(|| format!("extract logical partition {:?}", part.name))
+            write_partition(
+                metadata,
+                part,
+                &mut input,
+                image_size,
+                chunks,
+                &mut output,
+                &progress,
+            )
+            .with_context(|| format!("extract logical partition {:?}", part.name))
         };
         if workers <= 1 {
             jobs.iter().try_for_each(extract)
@@ -386,6 +409,7 @@ fn write_partition(
     image_size: u64,
     chunks: Option<&[SparseChunk]>,
     output: &mut File,
+    progress: &Counter,
 ) -> Result<()> {
     let device = &metadata.block_devices[0];
     let mut position = 0u64;
@@ -405,13 +429,22 @@ fn write_partition(
                     "linear extent exceeds the available block device data"
                 );
                 if let Some(chunks) = chunks {
-                    copy_sparse(input, output, chunks, start, end, &mut fill_buffer)?;
+                    copy_sparse(
+                        input,
+                        output,
+                        chunks,
+                        start,
+                        end,
+                        &mut fill_buffer,
+                        progress,
+                    )?;
                 } else {
-                    copy_raw(input, output, start, size)?;
+                    copy_raw(input, output, start, size, progress)?;
                 }
             }
             LP_TARGET_TYPE_ZERO => {
                 output.seek(SeekFrom::Start(position))?;
+                progress.advance(size);
             }
             other => anyhow::bail!("unsupported logical extent type {other}"),
         }
@@ -420,10 +453,16 @@ fn write_partition(
     Ok(())
 }
 
-fn copy_raw(input: &mut File, output: &mut File, start: u64, size: u64) -> Result<()> {
+fn copy_raw(
+    input: &mut File,
+    output: &mut File,
+    start: u64,
+    size: u64,
+    progress: &Counter,
+) -> Result<()> {
     input.seek(SeekFrom::Start(start))?;
     ensure!(
-        io::copy(&mut input.take(size), output)? == size,
+        progress.copy(input, output, size)? == size,
         "truncated extent"
     );
     Ok(())
@@ -436,6 +475,7 @@ fn copy_sparse(
     mut start: u64,
     end: u64,
     buffer: &mut [u8],
+    progress: &Counter,
 ) -> Result<()> {
     let first = chunks.partition_point(|chunk| chunk.output_offset() + chunk.byte_len() <= start);
     for chunk in &chunks[first..] {
@@ -448,9 +488,18 @@ fn copy_sparse(
         let size = next - start;
         match *chunk {
             SparseChunk::Raw { data_offset, .. } => {
-                copy_raw(input, output, data_offset + (start - offset), size)?;
+                copy_raw(
+                    input,
+                    output,
+                    data_offset + (start - offset),
+                    size,
+                    progress,
+                )?;
             }
-            SparseChunk::DontCare { .. } => output.seek_relative(i64::try_from(size)?)?,
+            SparseChunk::DontCare { .. } => {
+                output.seek_relative(i64::try_from(size)?)?;
+                progress.advance(size);
+            }
             SparseChunk::Fill { mut fill_bytes, .. } => {
                 fill_bytes.rotate_left(((start - offset) % 4) as usize);
                 buffer.as_chunks_mut::<4>().0.fill(fill_bytes);
@@ -459,6 +508,7 @@ fn copy_sparse(
                     let len = left.min(buffer.len() as u64) as usize;
                     output.write_all(&buffer[..len])?;
                     left -= len as u64;
+                    progress.advance(len as u64);
                 }
             }
         }

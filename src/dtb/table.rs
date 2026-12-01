@@ -10,7 +10,8 @@ use lz4_flex::frame::FrameDecoder;
 
 use crate::{
     files,
-    image::{as_u32, check_range, copy_at, copy_exact},
+    image::{as_u32, check_range, copy_at},
+    progress::{self, Unit},
 };
 
 pub(super) const MAGIC: u32 = 0xd7b7ab1e;
@@ -106,6 +107,15 @@ fn inspect(mut input: File, directory: Option<&Path>) -> Result<()> {
         }
     }
     let entry_prefix = if table.version == 2 { 64 } else { 32 };
+    let progress = progress::count(
+        if directory.is_some() {
+            "Unpacking Android device tree table"
+        } else {
+            "Reading Android device tree table"
+        },
+        Unit::Items("entries"),
+        Some(u64::from(table.count)),
+    );
     for index in 0..table.count {
         let entry = Entry::read(&mut input, &table, index)?;
         let Entry {
@@ -115,12 +125,12 @@ fn inspect(mut input: File, directory: Option<&Path>) -> Result<()> {
             ..
         } = entry;
         if let Some(dir) = directory {
-            copy_at(
-                &mut input,
-                &mut File::create_new(dir.join(filename(index)))?,
-                offset,
-                size,
-            )?;
+            input.seek(SeekFrom::Start(offset))?;
+            let mut output = File::create_new(dir.join(filename(index)))?;
+            ensure!(
+                io::copy(&mut (&mut input).take(size), &mut output)? == size,
+                "unexpected end of input"
+            );
         } else {
             let custom: Vec<_> = fields[16..entry_prefix]
                 .as_chunks::<4>()
@@ -140,6 +150,7 @@ fn inspect(mut input: File, directory: Option<&Path>) -> Result<()> {
                 custom.join(" ")
             );
         }
+        progress.advance(1);
     }
     Ok(())
 }
@@ -209,7 +220,12 @@ pub(super) fn extract(
         return copy_at(&mut input, output, offset, size);
     }
     input.seek(SeekFrom::Start(offset))?;
-    let input = input.take(size);
+    let progress = progress::count(
+        format_args!("Decompressing device tree entry {index}"),
+        Unit::Bytes,
+        Some(size),
+    );
+    let input = progress.track(input.take(size));
     match compression {
         1 => io::copy(&mut ZlibDecoder::new(input), output)?,
         2 => io::copy(&mut MultiGzDecoder::new(input), output)?,
@@ -229,6 +245,11 @@ pub(super) fn repack(directory: &Path, path: &Path) -> Result<()> {
     );
     files::write(path, |output| {
         copy_at(&mut header, output, 0, table.table_end())?;
+        let progress = progress::count(
+            format_args!("Repacking Android device tree table {path:?}"),
+            Unit::Bytes,
+            None,
+        );
         for index in 0..table.count {
             let mut payload = files::open(&directory.join(filename(index)))?;
             let size = payload.metadata()?.len();
@@ -239,7 +260,10 @@ pub(super) fn repack(directory: &Path, path: &Path) -> Result<()> {
             output.seek(SeekFrom::Start(offset))?;
             offset += size;
             as_u32(offset, "DT image size")?;
-            copy_exact(&mut payload, output, size)?;
+            ensure!(
+                progress.copy(&mut payload, output, size)? == size,
+                "unexpected end of input"
+            );
         }
         output.seek(SeekFrom::Start(4))?;
         output.write_all(&as_u32(offset, "DT image size")?.to_be_bytes())?;

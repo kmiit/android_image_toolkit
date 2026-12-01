@@ -132,12 +132,18 @@ fn verify_hash(path: &Path, descriptor: &Hash<'_>) -> Result<()> {
     )?;
     let mut hash = DigestState::new(descriptor.algorithm, descriptor.salt)?;
     let mut remaining = descriptor.image_size;
+    let progress = crate::progress::count(
+        format_args!("Verifying AVB hash for {:?}", descriptor.partition),
+        crate::progress::Unit::Bytes,
+        Some(remaining),
+    );
     let mut block = vec![0; 128 * 1024];
     while remaining != 0 {
         let count = remaining.min(block.len() as u64) as usize;
         file.read_exact(&mut block[..count])?;
         hash.update(&block[..count]);
         remaining -= count as u64;
+        progress.advance(count as u64);
     }
     ensure!(
         hash.finalize() == descriptor.digest,
@@ -199,7 +205,12 @@ fn verify_tree(path: &Path, descriptor: &Hashtree<'_>) -> Result<()> {
         "dm-verity tree size mismatch"
     );
 
-    let mut source = BufReader::with_capacity(128 * 1024, file);
+    let progress = crate::progress::count(
+        format_args!("Verifying AVB hash tree for {:?}", hash.partition),
+        crate::progress::Unit::Bytes,
+        hash.image_size.checked_add(layout.size),
+    );
+    let mut source = progress.track(BufReader::with_capacity(128 * 1024, file));
     let mut stored = BufReader::with_capacity(128 * 1024, files::open(path)?);
     let mut source_at = 0;
     let mut source_size = hash.image_size;

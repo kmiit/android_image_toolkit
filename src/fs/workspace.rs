@@ -144,8 +144,11 @@ pub(super) fn unpack(
     workspace: &Path,
     portable: bool,
     mount_point: String,
-    extract_files: impl FnOnce(&[FileJob]) -> Result<()>,
+    extract_files: impl FnOnce(&[FileJob], &crate::progress::Counter) -> Result<()>,
 ) -> Result<()> {
+    use crate::progress::{self, Unit};
+
+    progress::stage(format_args!("Reading filesystem entries for {workspace:?}"));
     files::directory(workspace, |workspace| {
         let root = workspace.join("root");
         fs::create_dir(&root)?;
@@ -159,7 +162,17 @@ pub(super) fn unpack(
             layout: Layout::for_unpack(portable),
         };
         state.visit(image, image.root(), "", &mut entries)?;
-        extract_files(&state.jobs)?;
+        let bytes = state
+            .jobs
+            .iter()
+            .try_fold(0u64, |total, job| total.checked_add(job.size));
+        let progress = progress::count(
+            format_args!("Extracting files into {workspace:?}"),
+            Unit::Bytes,
+            bytes,
+        );
+        extract_files(&state.jobs, &progress)?;
+        progress::stage("Writing filesystem metadata");
         for (first, alias) in &state.hardlinks {
             state.layout.make_hardlink(&root, first, alias)?;
         }
@@ -326,10 +339,14 @@ impl Extractor<'_> {
     }
 }
 
-pub(super) fn write_files(image: &impl Image, jobs: &[FileJob]) -> Result<()> {
+pub(super) fn write_files(
+    image: &impl Image,
+    jobs: &[FileJob],
+    progress: &crate::progress::Counter,
+) -> Result<()> {
     let mut buffer = vec![0; FILE_BUFFER_SIZE];
     jobs.iter()
-        .try_for_each(|job| job.write(image, &mut buffer))
+        .try_for_each(|job| job.write(image, &mut buffer, progress))
 }
 
 pub(super) struct FileJob {
@@ -341,12 +358,22 @@ pub(super) struct FileJob {
 }
 
 impl FileJob {
-    pub(super) fn write(&self, image: &impl Image, buffer: &mut [u8]) -> Result<()> {
-        self.write_content(image, buffer)
+    pub(super) fn write(
+        &self,
+        image: &impl Image,
+        buffer: &mut [u8],
+        progress: &crate::progress::Counter,
+    ) -> Result<()> {
+        self.write_content(image, buffer, progress)
             .with_context(|| format!("extract {}", self.path.display()))
     }
 
-    fn write_content(&self, image: &impl Image, buffer: &mut [u8]) -> Result<()> {
+    fn write_content(
+        &self,
+        image: &impl Image,
+        buffer: &mut [u8],
+        progress: &crate::progress::Counter,
+    ) -> Result<()> {
         let mut out = File::create_new(&self.path)?;
         let mut offset = 0;
         while offset < self.size {
@@ -355,6 +382,7 @@ impl FileJob {
             image.read(self.inode, offset, bytes)?;
             out.write_all(bytes)?;
             offset += count as u64;
+            progress.advance(count as u64);
         }
         #[cfg(unix)]
         if self.executable {
@@ -393,6 +421,7 @@ pub struct Tree {
 
 impl Tree {
     pub fn read(workspace: &Path, mut policy: Policy) -> Result<Self> {
+        crate::progress::stage(format_args!("Reading filesystem workspace {workspace:?}"));
         let input = BufReader::new(files::open(&workspace.join("metadata.json"))?);
         let Manifest {
             volume,
@@ -550,6 +579,7 @@ impl Tree {
     }
 
     pub fn verify_labels(&self, image: &impl Image) -> Result<()> {
+        crate::progress::stage("Verifying rebuilt filesystem metadata");
         let mut visited = 0;
         self.verify_at(image, "", image.root(), &mut visited)?;
         ensure!(

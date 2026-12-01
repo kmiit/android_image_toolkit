@@ -95,9 +95,14 @@ pub fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String
         uuid: sb.uuid,
         name: sb.volume_name.clone(),
     };
-    workspace::unpack(&image, volume, workspace, portable, mount_point, |jobs| {
-        workspace::write_files(&image, jobs)
-    })
+    workspace::unpack(
+        &image,
+        volume,
+        workspace,
+        portable,
+        mount_point,
+        |jobs, progress| workspace::write_files(&image, jobs, progress),
+    )
 }
 
 impl Image for Filesystem {
@@ -176,6 +181,7 @@ fn pack(workspace: &Path, path: &Path, size: Option<u64>, metadata: &PackMetadat
         "invalid ext4 volume name"
     );
 
+    crate::progress::stage(format_args!("Formatting ext4 image {path:?}"));
     files::write_named(path, |output| {
         output.as_file().set_len(size)?;
         let device = Arc::new(FileDevice::open_path_rw(output.path())?);
@@ -227,6 +233,14 @@ fn enable_xattrs(device: &dyn BlockDevice) -> Result<()> {
 }
 
 fn populate(image: &Filesystem, tree: &Tree) -> Result<()> {
+    use crate::progress::{self, Unit};
+
+    let total = tree
+        .nodes
+        .values()
+        .filter(|node| node.entry.kind() == REG && node.hardlink.is_none())
+        .try_fold(0u64, |size, node| size.checked_add(node.size));
+    let progress = progress::count("Writing ext4 file contents", Unit::Bytes, total);
     let mut inode_by_path = BTreeMap::from([("", ROOT_INODE)]);
     // The formatter creates this directory before any workspace files are written.
     let keep_lost_found = tree
@@ -274,6 +288,7 @@ fn populate(image: &Filesystem, tree: &Tree) -> Result<()> {
                             );
                         }
                         offset += count as u64;
+                        progress.advance(count as u64);
                     }
                     if image.stat_ino(inode)?.size != node.size {
                         image.apply_truncate_ino(inode, node.size)?;
@@ -294,6 +309,7 @@ fn populate(image: &Filesystem, tree: &Tree) -> Result<()> {
         inode_by_path.insert(path, inode);
     }
     // Directory timestamps change while creating children. Restore metadata after all entries exist.
+    progress::stage("Applying ext4 inode metadata");
     for (path, node) in tree
         .nodes
         .iter()

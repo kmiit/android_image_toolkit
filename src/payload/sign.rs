@@ -54,11 +54,16 @@ pub fn sign_payload(input: &Path, output: &Path, key: &PrivateKey) -> Result<()>
     input.seek(SeekFrom::Start(data_at))?;
     let mut data = input.take(data_size);
     let signed = SignedPayload::new(&manifest, data_size, key)?;
+    let progress = crate::progress::count(
+        "Signing OTA payload data",
+        crate::progress::Unit::Bytes,
+        Some(data_size),
+    );
     files::write(output, |output| {
         output.write_all(&signed.header)?;
         signed.write_body(output, |output| {
             ensure!(
-                io::copy(&mut data, output)? == data_size,
+                progress.copy(&mut data, output, data_size)? == data_size,
                 "truncated payload data"
             );
             Ok(())

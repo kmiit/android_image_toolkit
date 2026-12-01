@@ -109,17 +109,29 @@ pub fn unpack(
     let workers = threads
         .or_else(|| thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get);
-    workspace::unpack(&image, volume, workspace, portable, mount_point, |jobs| {
-        let workers = workers.min(jobs.len());
-        if workers <= 1 {
-            workspace::write_files(&image, jobs)
-        } else {
-            write_parallel(&device, jobs, workers)
-        }
-    })
+    workspace::unpack(
+        &image,
+        volume,
+        workspace,
+        portable,
+        mount_point,
+        |jobs, progress| {
+            let workers = workers.min(jobs.len());
+            if workers <= 1 {
+                workspace::write_files(&image, jobs, progress)
+            } else {
+                write_parallel(&device, jobs, workers, progress)
+            }
+        },
+    )
 }
 
-fn write_parallel(device: &Arc<FileDevice>, jobs: &[FileJob], workers: usize) -> Result<()> {
+fn write_parallel(
+    device: &Arc<FileDevice>,
+    jobs: &[FileJob],
+    workers: usize,
+    progress: &crate::progress::Counter,
+) -> Result<()> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
         .build()
@@ -136,7 +148,7 @@ fn write_parallel(device: &Arc<FileDevice>, jobs: &[FileJob], workers: usize) ->
                 let image = reader
                     .as_ref()
                     .map_err(|error| anyhow::anyhow!("open EROFS worker: {error}"))?;
-                job.write(image, buffer)
+                job.write(image, buffer, progress)
             },
         )
     })
@@ -205,11 +217,16 @@ fn pack(workspace: &Path, path: &Path, lz4hc: bool, metadata: &PackMetadata) -> 
     }
     let root = make_node(&tree, &children, "")?;
     files::write_named(path, |output| {
+        let progress = crate::progress::count(
+            format_args!("Building EROFS image {path:?}"),
+            crate::progress::Unit::Bytes,
+            None,
+        );
         mkfs::build_image_to(
             root,
             block.trailing_zeros() as u8,
             options,
-            output.as_file_mut(),
+            &mut progress.track(output.as_file_mut()),
         )?;
         set_volume_name(output.as_file_mut(), block, &tree.volume.name)?;
         tree.verify_labels(&open(output.path())?)?;

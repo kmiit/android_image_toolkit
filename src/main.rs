@@ -1,4 +1,4 @@
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser};
 
 #[cfg(any(
     feature = "avb",
@@ -26,6 +26,9 @@ struct ToolArgs<T: clap::Subcommand> {
     arg_required_else_help = true
 )]
 struct Cli {
+    /// Suppress progress and elapsed time on stderr
+    #[arg(long, global = true)]
+    no_progress: bool,
     #[command(subcommand)]
     tool: Tool,
 }
@@ -90,7 +93,21 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run() -> anyhow::Result<()> {
-    match Cli::parse().tool {
+    let matches = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    if cli.no_progress || matches!(cli.tool, Tool::Tools) {
+        return execute(cli.tool);
+    }
+    let (tool, matches) = matches.subcommand().expect("CLI requires a tool");
+    let label = match matches.subcommand_name() {
+        Some(command) => format!("{tool} {command}"),
+        None => tool.to_owned(),
+    };
+    ait::progress::run(&label, || execute(cli.tool))
+}
+
+fn execute(tool: Tool) -> anyhow::Result<()> {
+    match tool {
         Tool::Tools => {
             let command = <Cli as clap::CommandFactory>::command();
             for tool in command

@@ -6,9 +6,12 @@ use std::{
 
 use anyhow::{Context, Result};
 pub use unpayload::ExtractOptions;
-use unpayload::{LocalFile, Payload};
+use unpayload::{Event, LocalFile, Payload};
 
-use crate::files;
+use crate::{
+    files,
+    progress::{self, Unit},
+};
 
 #[cfg(feature = "payload-pack")]
 mod ota;
@@ -186,15 +189,41 @@ pub fn run(command: Command) -> Result<()> {
 
 pub fn extract(input: &Path, options: &ExtractOptions) -> Result<()> {
     let payload = open(input)?;
+    let stage = if options.verify {
+        "Extracting and verifying OTA partitions"
+    } else {
+        "Extracting OTA partitions"
+    };
+    let progress = progress::count(stage, Unit::Bytes, None);
     files::directory(&options.output_dir, |_| {
         payload
-            .extract(options, &|_| ())
+            .extract(options, &|event| match event {
+                Event::Started { partitions } => {
+                    let total = partitions.iter().try_fold(0u64, |total, (name, size)| {
+                        let total = total.checked_add(*size)?;
+                        if !options.verify {
+                            return Some(total);
+                        }
+                        let partition = payload
+                            .partitions()
+                            .iter()
+                            .find(|partition| partition.partition_name == *name)?;
+                        total.checked_add(partition.new_partition_info.as_ref()?.size?)
+                    });
+                    progress.set_total(total);
+                }
+                Event::Progress { bytes, .. } => progress.advance(bytes),
+                // The backend reports the final hash only when a partition is complete.
+                Event::Extracted(image) if options.verify => progress.advance(image.size),
+                Event::Extracted(_) => {}
+            })
             .context("extract Android OTA partitions")?;
         Ok(())
     })
 }
 
 fn open(input: &Path) -> Result<Payload> {
+    progress::stage("Opening Android OTA payload");
     if let Some(url) = input
         .to_str()
         .filter(|part| part.starts_with("http://") || part.starts_with("https://"))

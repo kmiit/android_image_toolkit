@@ -11,7 +11,10 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
-use crate::files;
+use crate::{
+    files,
+    progress::{self, Counter, Unit},
+};
 
 const FILES: &str = "all_files.txt";
 const SHA256: &str = "all_files.sha256";
@@ -24,6 +27,7 @@ struct Entry {
 }
 
 pub(super) fn write(root: &Path, threads: Option<NonZeroUsize>) -> Result<()> {
+    progress::stage("Collecting files for the dump manifests");
     let mut entries = Vec::new();
     let mut directories = vec![String::new()];
     while let Some(directory) = directories.pop() {
@@ -53,10 +57,11 @@ pub(super) fn write(root: &Path, threads: Option<NonZeroUsize>) -> Result<()> {
         .or_else(|| thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get)
         .min(entries.iter().filter(|entry| entry.regular).count());
+    let progress = progress::count("Calculating SHA-256", Unit::Bytes, None);
     let hash = |buffer: &mut Vec<u8>, entry: &mut Entry| -> Result<()> {
         if entry.regular {
             entry.digest = Some(
-                hash_file(&root.join(&entry.path), buffer)
+                hash_file(&root.join(&entry.path), buffer, &progress)
                     .with_context(|| format!("hash {:?}", entry.path))?,
             );
         }
@@ -82,6 +87,11 @@ pub(super) fn write(root: &Path, threads: Option<NonZeroUsize>) -> Result<()> {
     let directory = manifest_directory(root)?;
     let mut listing = BufWriter::new(File::create_new(directory.join(FILES))?);
     let mut checksums = BufWriter::new(File::create_new(directory.join(SHA256))?);
+    let progress = progress::count(
+        "Writing file manifests",
+        Unit::Items("entries"),
+        Some(entries.len() as u64),
+    );
     for Entry { path, digest, .. } in entries {
         let (prefix, name) = escaped(&path);
         writeln!(listing, "{prefix}{name}")?;
@@ -92,6 +102,7 @@ pub(super) fn write(root: &Path, threads: Option<NonZeroUsize>) -> Result<()> {
             }
             writeln!(checksums, "  {name}")?;
         }
+        progress.advance(1);
     }
     listing.flush()?;
     checksums.flush()?;
@@ -101,7 +112,7 @@ pub(super) fn write(root: &Path, threads: Option<NonZeroUsize>) -> Result<()> {
     Ok(())
 }
 
-fn hash_file(path: &Path, buffer: &mut [u8]) -> Result<[u8; 32]> {
+fn hash_file(path: &Path, buffer: &mut [u8], progress: &Counter) -> Result<[u8; 32]> {
     let mut input = files::open(path)?;
     let mut digest = Sha256::new();
     loop {
@@ -110,6 +121,7 @@ fn hash_file(path: &Path, buffer: &mut [u8]) -> Result<[u8; 32]> {
             return Ok(digest.finalize().into());
         }
         digest.update(&buffer[..size]);
+        progress.advance(size as u64);
     }
 }
 

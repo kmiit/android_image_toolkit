@@ -8,6 +8,8 @@
 
 推送 `v*` 版本标签后，CI 在构建和 Clippy 通过时发布 GitHub Release，并附上各平台压缩包和 `ait-source.tar.gz`。`v1.2.3-rc.1` 这类标签会发成预发布版本。
 
+耗时的提取、解包、打包、转换、签名和校验会向 stderr 报告当前阶段、可统计的处理量及已用时间，命令结束时显示总耗时。脚本可用全局 `--no-progress` 隐藏这些信息。
+
 源码构建需要 Rust 1.100 或更新版本。默认启用的 `dtb` 会使用 C 工具链、Bison 和 Flex 构建并内嵌 `dtc` 与 `fdtoverlay`。
 
 从 Git 克隆后先执行 `git submodule update --init --recursive`。CI 的 `ait-source` 源码包已包含子模块和依赖，构建时可加 `--offline`。

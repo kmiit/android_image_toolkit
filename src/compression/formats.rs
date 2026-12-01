@@ -11,7 +11,10 @@ use lz4_flex::{
 };
 use lzma_rust2::{XzOptions, XzReader, XzWriter};
 
-use crate::files;
+use crate::{
+    files,
+    progress::{self, Unit},
+};
 
 use super::brotli;
 
@@ -112,8 +115,20 @@ pub fn run(command: Command) -> Result<()> {
             output,
             format,
         } => {
-            let mut input = BufReader::new(files::open(&input)?);
-            files::write(&output, |output| compress(format, &mut input, output))
+            let mut file = files::open(&input)?;
+            let progress = progress::count(
+                format_args!("Compressing {input:?}"),
+                Unit::Bytes,
+                Some(file.metadata()?.len()),
+            );
+            files::write(&output, |output| {
+                if format == Format::Raw {
+                    progress.copy(&mut file, output, u64::MAX)?;
+                    Ok(())
+                } else {
+                    compress(format, &mut progress.track(BufReader::new(file)), output)
+                }
+            })
         }
         Command::Decompress {
             input: path,
@@ -129,7 +144,19 @@ pub fn run(command: Command) -> Result<()> {
                     detected
                 }
             };
-            files::write(&output, |output| decompress(format, &mut input, output))
+            let progress = progress::count(
+                format_args!("Decompressing {path:?}"),
+                Unit::Bytes,
+                Some(input.get_ref().metadata()?.len()),
+            );
+            files::write(&output, |output| {
+                if format == Format::Raw {
+                    progress.copy(&mut input, output, u64::MAX)?;
+                    Ok(())
+                } else {
+                    decompress(format, &mut progress.track(&mut input), output)
+                }
+            })
         }
     }
 }

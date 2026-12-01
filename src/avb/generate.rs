@@ -151,6 +151,11 @@ fn hash_copy(
     mut remaining: u64,
     mut digest: DigestState,
 ) -> Result<Vec<u8>> {
+    let progress = crate::progress::count(
+        "Hashing AVB image data",
+        crate::progress::Unit::Bytes,
+        Some(remaining),
+    );
     let mut buffer = [0; 65536];
     while remaining != 0 {
         let count = remaining.min(buffer.len() as u64) as usize;
@@ -158,6 +163,7 @@ fn hash_copy(
         digest.update(&buffer[..count]);
         output.write_all(&buffer[..count])?;
         remaining -= count as u64;
+        progress.advance(count as u64);
     }
     Ok(digest.finalize())
 }
@@ -231,7 +237,12 @@ pub(super) fn write_hashtree_footer(
     files::write_named(output, |output| {
         copy_at(&mut input.file, output, 0, input.original_size)?;
         output.as_file_mut().set_len(data_size)?;
-        let mut source = BufReader::with_capacity(128 * 1024, output.reopen()?);
+        let progress = crate::progress::count(
+            "Building AVB hash tree",
+            crate::progress::Unit::Bytes,
+            Some(vbmeta_at),
+        );
+        let mut source = progress.track(BufReader::with_capacity(128 * 1024, output.reopen()?));
         let mut writer = BufWriter::with_capacity(128 * 1024, output.as_file_mut());
         let mut source_at = 0;
         let mut source_size = data_size;

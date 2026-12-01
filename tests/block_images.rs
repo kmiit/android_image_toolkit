@@ -185,11 +185,20 @@ fn compresses_a_standalone_brotli_stream_and_rejects_trailing_bytes() {
         ],
     );
     assert!(compressed.status.success(), "{compressed:?}");
+    assert!(compressed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&compressed.stderr).contains("compression compress finished"));
     let decoded = ait(
         root,
-        &["compression", "decompress", "source.img.br", "decoded.img"],
+        &[
+            "compression",
+            "decompress",
+            "source.img.br",
+            "decoded.img",
+            "--no-progress",
+        ],
     );
     assert!(decoded.status.success(), "{decoded:?}");
+    assert!(decoded.stderr.is_empty(), "{decoded:?}");
     assert_eq!(fs::read(root.join("decoded.img")).unwrap(), data);
 
     use std::io::Write as _;
@@ -204,6 +213,7 @@ fn compresses_a_standalone_brotli_stream_and_rejects_trailing_bytes() {
         &["compression", "decompress", "source.img.br", "invalid.img"],
     );
     assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("compression decompress failed"));
     assert!(!root.join("invalid.img").exists());
 }
 
