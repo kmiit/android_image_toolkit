@@ -84,6 +84,21 @@ fn open(path: &Path) -> Result<Filesystem> {
 }
 
 pub fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String) -> Result<()> {
+    unpack_workspace(path, workspace, portable, mount_point, false)
+}
+
+#[cfg(feature = "dump")]
+pub(crate) fn dump(path: &Path, workspace: &Path, portable: bool) -> Result<()> {
+    unpack_workspace(path, workspace, portable, "/".into(), true)
+}
+
+fn unpack_workspace(
+    path: &Path,
+    workspace: &Path,
+    portable: bool,
+    mount_point: String,
+    flat: bool,
+) -> Result<()> {
     let image = open(path)?;
     let sb = &image.sb;
     let volume = Volume {
@@ -101,6 +116,7 @@ pub fn unpack(path: &Path, workspace: &Path, portable: bool, mount_point: String
         workspace,
         portable,
         mount_point,
+        flat,
         |jobs, progress| workspace::write_files(&image, jobs, progress),
     )
 }

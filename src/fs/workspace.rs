@@ -144,14 +144,14 @@ pub(super) fn unpack(
     workspace: &Path,
     portable: bool,
     mount_point: String,
+    flat: bool,
     extract_files: impl FnOnce(&[FileJob], &crate::progress::Counter) -> Result<()>,
 ) -> Result<()> {
     use crate::progress::{self, Unit};
 
     progress::stage(format_args!("Reading filesystem entries for {workspace:?}"));
     files::directory(workspace, |workspace| {
-        let root = workspace.join("root");
-        fs::create_dir(&root)?;
+        let root = workspace_host::create_root(workspace, flat)?;
         let mut entries = BTreeMap::new();
         let mut state = Extractor {
             root: &root,
@@ -176,8 +176,9 @@ pub(super) fn unpack(
         for (first, alias) in &state.hardlinks {
             state.layout.make_hardlink(&root, first, alias)?;
         }
-        let entries = export_metadata(workspace, &mount_point, entries)?;
-        let output = File::create_new(workspace.join("metadata.json"))?;
+        let metadata = workspace_host::create_metadata_dir(workspace, flat)?;
+        let entries = export_metadata(&metadata, &mount_point, entries)?;
+        let output = File::create_new(metadata.join("metadata.json"))?;
         let mut output = BufWriter::new(output);
         serde_json::to_writer_pretty(
             &mut output,
@@ -422,23 +423,23 @@ pub struct Tree {
 impl Tree {
     pub fn read(workspace: &Path, mut policy: Policy) -> Result<Self> {
         crate::progress::stage(format_args!("Reading filesystem workspace {workspace:?}"));
-        let input = BufReader::new(files::open(&workspace.join("metadata.json"))?);
+        let (root, metadata) = workspace_host::read_paths(workspace)?;
+        let input = BufReader::new(files::open(&metadata.join("metadata.json"))?);
         let Manifest {
             volume,
             mut entries,
             mount_point,
             layout,
         } = serde_json::from_reader(input).context("parse filesystem metadata")?;
-        policy.read_workspace(workspace, mount_point.as_deref())?;
-        policy.read_workspace_contexts(workspace, mount_point.is_some())?;
-        let root = workspace.join("root");
+        policy.read_workspace(&metadata, mount_point.as_deref())?;
+        policy.read_workspace_contexts(&metadata, mount_point.is_some())?;
         ensure!(
             fs::symlink_metadata(&root)?.is_dir(),
             "workspace root is not a directory"
         );
         ensure!(entries.contains_key(""), "missing root metadata entry");
         let mut host = BTreeMap::new();
-        list_host(&root, "", &mut host)?;
+        list_host(&root, "", &metadata, &mut host)?;
         let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
         let mut inodes: HashMap<_, String> = HashMap::new();
         for (path, metadata) in host {
@@ -682,12 +683,20 @@ pub fn split_path(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
-fn list_host(root: &Path, relative: &str, nodes: &mut BTreeMap<String, Metadata>) -> Result<()> {
+fn list_host(
+    root: &Path,
+    relative: &str,
+    metadata_dir: &Path,
+    nodes: &mut BTreeMap<String, Metadata>,
+) -> Result<()> {
     let path = root.join(relative);
     let metadata = fs::symlink_metadata(&path)?;
     if metadata.is_dir() {
         for entry in fs::read_dir(&path)? {
             let entry = entry?;
+            if relative.is_empty() && entry.path() == metadata_dir {
+                continue;
+            }
             let name = entry.file_name();
             if let Some(child) = child_name(
                 relative,
@@ -695,7 +704,7 @@ fn list_host(root: &Path, relative: &str, nodes: &mut BTreeMap<String, Metadata>
                     .context("workspace path must be UTF-8")?
                     .as_bytes(),
             )? {
-                list_host(root, &child, nodes)?;
+                list_host(root, &child, metadata_dir, nodes)?;
             }
         }
     }

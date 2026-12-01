@@ -90,11 +90,13 @@ ait dump extracted-rom/images image-dump
 
 `dump` 支持 ZIP、TAR（含 `.tar.md5`）、7z、OTA payload、super 及已启用的镜像格式。它保留原始文件，并用分区名命名 `.img` 和 `.simg` 镜像的工作区，例如将 `system.img` 展开到 `system/`。名称已被占用时使用 `system.1/`、`system.2/` 等可用目录。嵌套归档展开到 `<文件名>.dump/`。boot 内核保存在 `boot/kernel`，内核模块随分区或 ramdisk 的目录树导出。启用 `dtb` 时，独立设备树会导出成同名的 `dtb/01_dtbdump_<model>.dtb` 和 `dts/01_dtbdump_<model>.dts`。导出的 DTB 按 FDT 头记录的长度截取，省略尾部填充和 AVB 数据。
 
+ext4、EROFS 和 ramdisk 的文件直接写在各自的 dump 目录下，例如 `system/etc/`。重打包元数据保存在 `.ait-metadata/`，目录名冲突时追加编号。对应的 `pack` 命令可直接读取 dump 目录。
+
 目录或归档中的 `super.img_sparsechunk.N` 和 `system.img.sparsechunk.N` 会按数字顺序合并，编号需要从 0 开始且连续。也可以用 `ait sparse merge super.img super.img_sparsechunk.0 super.img_sparsechunk.1` 显式生成 raw 镜像。
 
 `unpack` 和 `dump` 在解包 Odin 的 `.tar.md5` 时校验 TAR 数据的 MD5。
 
-内核段中匹配到的附加 FDT 写入对应的 `kernel.dump/dtb/` 和 `kernel.dump/dts/`。`all_files.txt` 记录导出路径，`all_files.sha256` 记录普通文件的校验值。同名文件已存在时，清单写入 `.ait-manifests/` 或带编号的目录。
+内核段中匹配到的附加 FDT 写入对应的 `kernel.dump/dtb/` 和 `kernel.dump/dts/`。`all_files.txt` 记录导出路径，`all_files.sha256` 记录普通文件的校验值。直接 dump 单个文件系统镜像或 ramdisk 时，清单写入其元数据目录。其他 dump 的清单位于输出根目录，同名文件已存在时使用 `.ait-manifests/` 或带编号的目录。
 
 `unpack` 解开线刷包的归档目录和镜像。`dump` 还会提取其中的分区和文件。两者都直接流式读取 gzip TAR（`.tgz`、`.tar.gz`）和 Zstd TAR（`.tzst`、`.tar.zst`、`.tar.zstd`）。
 

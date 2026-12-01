@@ -82,6 +82,19 @@ enum Kind {
 }
 
 impl Kind {
+    #[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
+    fn is_flat_workspace(&self) -> bool {
+        match self {
+            #[cfg(feature = "ext4")]
+            Self::Ext4 => true,
+            #[cfg(feature = "erofs")]
+            Self::Erofs => true,
+            #[cfg(feature = "ramdisk")]
+            Self::Ramdisk => true,
+            _ => false,
+        }
+    }
+
     fn partition_name<'a>(&'a self, input: &'a Path) -> Option<&'a str> {
         match self {
             Self::Archive(_) => None,
@@ -140,11 +153,21 @@ impl Args {
             crate::block::require_complete_sparse(&self.input)?;
             let kind = identify(&self.input, true)?
                 .with_context(|| format!("unsupported firmware input {}", self.input.display()))?;
+            #[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
+            let flat = kind.is_flat_workspace();
             self.expand(&self.input, &self.directory, kind, 0)?;
+            #[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
+            if flat {
+                let result = (|| {
+                    let (_, metadata) = crate::fs::workspace_paths(&self.directory)?;
+                    manifest::write(&self.directory, self.threads, Some(&metadata))
+                })();
+                return files::cleanup_directory_on_error(&self.directory, result);
+            }
         }
         files::cleanup_directory_on_error(
             &self.directory,
-            manifest::write(&self.directory, self.threads),
+            manifest::write(&self.directory, self.threads, None),
         )
     }
 
@@ -204,21 +227,15 @@ impl Args {
             }
             #[cfg(feature = "ext4")]
             Kind::Ext4 => {
-                return crate::fs::ext4::unpack(input, output, self.portable, "/".to_owned());
+                return crate::fs::ext4::dump(input, output, self.portable);
             }
             #[cfg(feature = "erofs")]
             Kind::Erofs => {
-                return crate::fs::erofs::unpack(
-                    input,
-                    output,
-                    self.portable,
-                    "/".to_owned(),
-                    self.threads,
-                );
+                return crate::fs::erofs::dump(input, output, self.portable, self.threads);
             }
             #[cfg(feature = "ramdisk")]
             Kind::Ramdisk => {
-                return crate::fs::ramdisk::unpack(input, output, self.portable, "/".to_owned());
+                return crate::fs::ramdisk::dump(input, output, self.portable);
             }
             #[cfg(feature = "dtb")]
             Kind::DeviceTree => return crate::dtb::dump(input, output),

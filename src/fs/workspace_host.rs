@@ -1,8 +1,9 @@
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
     fs::{self, File, Metadata},
     io::{BufRead, BufReader, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -13,6 +14,80 @@ const DIR: u16 = 0o040000;
 #[cfg(not(unix))]
 const REG: u16 = 0o100000;
 const LINK: u16 = 0o120000;
+
+const DUMP_METADATA: &str = ".ait-metadata";
+
+pub fn create_root(workspace: &Path, flat: bool) -> Result<PathBuf> {
+    if flat {
+        return Ok(workspace.to_owned());
+    }
+    let root = workspace.join("root");
+    fs::create_dir(&root)?;
+    Ok(root)
+}
+
+pub fn create_metadata_dir(workspace: &Path, flat: bool) -> Result<PathBuf> {
+    if !flat {
+        return Ok(workspace.to_owned());
+    }
+
+    // Use a suffix above any names extracted from the image so pack can find our directory.
+    let mut index = None::<u64>;
+    for entry in fs::read_dir(workspace)? {
+        if let Some(number) = metadata_index(&entry?.file_name()) {
+            index = index.max(Some(number));
+        }
+    }
+    let name = match index {
+        None => DUMP_METADATA.to_owned(),
+        Some(index) => {
+            let next = index
+                .checked_add(1)
+                .context("dump metadata suffix overflow")?;
+            format!("{DUMP_METADATA}.{next}")
+        }
+    };
+    let metadata = workspace.join(name);
+    fs::create_dir(&metadata)?;
+    Ok(metadata)
+}
+
+pub fn read_paths(workspace: &Path) -> Result<(PathBuf, PathBuf)> {
+    let mut latest: Option<(u64, PathBuf)> = None;
+    for entry in fs::read_dir(workspace)? {
+        let entry = entry?;
+        let Some(index) = metadata_index(&entry.file_name()) else {
+            continue;
+        };
+        if latest
+            .as_ref()
+            .is_none_or(|(previous, _)| index >= *previous)
+            && entry.file_type()?.is_dir()
+        {
+            let path = entry.path();
+            if path.join("metadata.json").is_file() {
+                latest = Some((index, path));
+            }
+        }
+    }
+    Ok(match latest {
+        Some((_, metadata)) => (workspace.to_owned(), metadata),
+        None => (workspace.join("root"), workspace.to_owned()),
+    })
+}
+
+fn metadata_index(name: &OsStr) -> Option<u64> {
+    let name = name.to_str()?;
+    let (prefix, suffix) = name.split_at_checked(DUMP_METADATA.len())?;
+    if !prefix.eq_ignore_ascii_case(DUMP_METADATA) {
+        return None;
+    }
+    if suffix.is_empty() {
+        Some(0)
+    } else {
+        suffix.strip_prefix('.')?.parse().ok()
+    }
+}
 
 /// On a portable workspace a symlink is stored as a file containing its target.
 /// Paths with a common hardlink group have separate host files.

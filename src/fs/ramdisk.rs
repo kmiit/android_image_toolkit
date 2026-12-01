@@ -83,10 +83,24 @@ pub fn run(command: Command) -> Result<()> {
 }
 
 pub fn unpack(archive: &Path, directory: &Path, portable: bool, mount_point: String) -> Result<()> {
+    unpack_workspace(archive, directory, portable, mount_point, false)
+}
+
+#[cfg(feature = "dump")]
+pub(crate) fn dump(archive: &Path, directory: &Path, portable: bool) -> Result<()> {
+    unpack_workspace(archive, directory, portable, "/".into(), true)
+}
+
+fn unpack_workspace(
+    archive: &Path,
+    directory: &Path,
+    portable: bool,
+    mount_point: String,
+    flat: bool,
+) -> Result<()> {
     let (input, format) = decoded(archive)?;
     files::directory(directory, |directory| {
-        let root = directory.join("root");
-        fs::create_dir(&root)?;
+        let root = workspace_host::create_root(directory, flat)?;
         let mut layout = Layout::for_unpack(portable);
         let progress = crate::progress::count(
             "Extracting CPIO archive",
@@ -95,8 +109,9 @@ pub fn unpack(archive: &Path, directory: &Path, portable: bool, mount_point: Str
         );
         let entries = scan(&mut progress.track(input), Some(&root), &mut layout)?;
         crate::progress::stage("Writing ramdisk metadata");
-        let entries = export_metadata(directory, &mount_point, entries)?;
-        let mut metadata = File::create_new(directory.join("metadata.json"))?;
+        let metadata_dir = workspace_host::create_metadata_dir(directory, flat)?;
+        let entries = export_metadata(&metadata_dir, &mount_point, entries)?;
+        let mut metadata = File::create_new(metadata_dir.join("metadata.json"))?;
         serde_json::to_writer_pretty(
             &mut metadata,
             &Manifest {
@@ -481,10 +496,14 @@ fn check_host_path(path: &str) -> Result<()> {
 fn collect_tree(
     root: &Path,
     relative: &str,
+    metadata_dir: Option<&Path>,
     entries: &mut BTreeMap<String, Metadata>,
 ) -> Result<()> {
     for child in fs::read_dir(root.join(relative))? {
         let child = child?;
+        if relative.is_empty() && metadata_dir.is_some_and(|path| child.path() == path) {
+            continue;
+        }
         let name = child.file_name();
         let name = name.to_str().context("ramdisk paths must be UTF-8")?;
         workspace_host::check_component(name)?;
@@ -495,7 +514,7 @@ fn collect_tree(
         };
         let meta = fs::symlink_metadata(child.path())?;
         if meta.is_dir() {
-            collect_tree(root, &relative, entries)?;
+            collect_tree(root, &relative, metadata_dir, entries)?;
         }
         entries.insert(relative, meta);
     }
@@ -510,9 +529,10 @@ fn pack(
     mut policy: Policy,
 ) -> Result<()> {
     crate::progress::stage(format_args!("Scanning ramdisk tree {directory:?}"));
-    let (root, manifest) = if tree {
+    let (root, metadata_dir, manifest) = if tree {
         (
             directory.to_owned(),
+            None,
             Manifest {
                 format: Format::Gzip,
                 entries: Vec::new(),
@@ -521,20 +541,18 @@ fn pack(
             },
         )
     } else {
-        let metadata = BufReader::new(files::open(&directory.join("metadata.json"))?);
-        (
-            directory.join("root"),
-            serde_json::from_reader(metadata).context("read ramdisk metadata")?,
-        )
+        let (root, metadata_dir) = workspace_host::read_paths(directory)?;
+        let metadata = BufReader::new(files::open(&metadata_dir.join("metadata.json"))?);
+        let manifest: Manifest =
+            serde_json::from_reader(metadata).context("read ramdisk metadata")?;
+        policy.read_workspace(&metadata_dir, manifest.mount_point.as_deref())?;
+        (root, Some(metadata_dir), manifest)
     };
-    if !tree {
-        policy.read_workspace(directory, manifest.mount_point.as_deref())?;
-    }
     let root_meta = fs::symlink_metadata(&root)?;
     ensure!(root_meta.is_dir(), "ramdisk root is not a directory");
 
     let mut tree_entries = BTreeMap::new();
-    collect_tree(&root, "", &mut tree_entries)?;
+    collect_tree(&root, "", metadata_dir.as_deref(), &mut tree_entries)?;
 
     let mut seen = HashSet::new();
     let mut entries = Vec::new();

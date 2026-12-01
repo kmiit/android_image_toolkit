@@ -16,3 +16,5 @@ mod workspace_host;
 pub use metadata_policy::{ExportOptions, MetadataOptions};
 #[cfg(any(feature = "erofs", feature = "ext4"))]
 pub use workspace::PackMetadata;
+#[cfg(feature = "dump")]
+pub(crate) use workspace_host::read_paths as workspace_paths;

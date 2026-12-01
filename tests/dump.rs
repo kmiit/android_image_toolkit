@@ -87,10 +87,27 @@ fn dump_extracts_all_partitions_and_files_from_deflated_ota() {
     );
     let work = root.join("out/payload.bin.dump/system");
     assert_eq!(
-        fs::read(work.join("root/etc/build.prop")).unwrap(),
+        fs::read(work.join("etc/build.prop")).unwrap(),
         b"ro.test=image\n"
     );
-    assert!(work.join("fs_config").is_file());
+    assert!(!work.join("root").exists());
+    assert!(work.join(".ait-metadata/fs_config").is_file());
+    assert!(work.join(".ait-metadata/file_contexts").is_file());
+    let list = fs::read_to_string(root.join("out/all_files.txt")).unwrap();
+    assert!(
+        list.lines()
+            .any(|line| line == "payload.bin.dump/system/etc/build.prop")
+    );
+    succeeds(
+        root,
+        &["ext4", "pack", "out/payload.bin.dump/system", "rebuilt.img"],
+    );
+    succeeds(root, &["ext4", "unpack", "rebuilt.img", "rebuilt"]);
+    assert_eq!(
+        fs::read(root.join("rebuilt/root/etc/build.prop")).unwrap(),
+        b"ro.test=image\n"
+    );
+    assert!(!root.join("rebuilt/root/.ait-metadata").exists());
 }
 
 #[test]
@@ -403,12 +420,19 @@ fn dump_lists_native_symlinks_and_escapes_manifest_paths() {
         ],
     );
     succeeds(root, &["dump", "ramdisk.cpio", "out"]);
-    let list = fs::read_to_string(root.join("out/all_files.txt")).unwrap();
-    assert!(list.contains("root/link\n"));
-    assert!(list.contains("\\root/odd\\\\name\\nline\\rstop\n"));
-    let sums = fs::read_to_string(root.join("out/all_files.sha256")).unwrap();
-    assert!(!sums.contains("root/link"));
-    assert!(sums.contains("\\ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  root/odd\\\\name\\nline\\rstop\n"));
+    let list = fs::read_to_string(root.join("out/.ait-metadata/all_files.txt")).unwrap();
+    assert!(list.contains("link\n"));
+    assert!(list.contains("\\odd\\\\name\\nline\\rstop\n"));
+    let sums = fs::read_to_string(root.join("out/.ait-metadata/all_files.sha256")).unwrap();
+    assert!(!sums.contains("link"));
+    assert!(sums.contains("\\ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb  odd\\\\name\\nline\\rstop\n"));
+    succeeds(root, &["ramdisk", "pack", "out", "rebuilt.cpio"]);
+    succeeds(root, &["ramdisk", "unpack", "rebuilt.cpio", "rebuilt"]);
+    assert_eq!(
+        fs::read_link(root.join("rebuilt/root/link")).unwrap(),
+        Path::new("missing")
+    );
+    assert!(!root.join("rebuilt/root/.ait-metadata").exists());
 }
 
 #[test]
@@ -495,7 +519,9 @@ fn dump_recursively_extracts_compressed_tar_with_links() {
 fn dump_unpacks_boot_ramdisk_and_preserves_compression_metadata() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    fs::create_dir(root.join("tree")).unwrap();
+    fs::create_dir_all(root.join("tree/.ait-metadata.1")).unwrap();
+    fs::write(root.join("tree/.ait-metadata.1/metadata.json"), b"original").unwrap();
+    fs::write(root.join("tree/metadata.json"), b"another original").unwrap();
     fs::write(root.join("tree/init.rc"), b"on boot\n").unwrap();
     succeeds(root, &["ramdisk", "pack", "tree", "ramdisk.gz", "--tree"]);
     succeeds(
@@ -504,12 +530,24 @@ fn dump_unpacks_boot_ramdisk_and_preserves_compression_metadata() {
     );
     succeeds(root, &["dump", "init_boot.img", "out"]);
     assert_eq!(
-        fs::read(root.join("out/ramdisk.dump/root/init.rc")).unwrap(),
+        fs::read(root.join("out/ramdisk.dump/init.rc")).unwrap(),
         b"on boot\n"
     );
+    assert!(!root.join("out/ramdisk.dump/root").exists());
     assert!(
-        fs::read_to_string(root.join("out/ramdisk.dump/metadata.json"))
+        fs::read_to_string(root.join("out/ramdisk.dump/.ait-metadata.2/metadata.json"))
             .unwrap()
             .contains("\"format\": \"gzip\"")
     );
+    succeeds(root, &["ramdisk", "pack", "out/ramdisk.dump", "rebuilt.gz"]);
+    succeeds(root, &["ramdisk", "unpack", "rebuilt.gz", "rebuilt"]);
+    assert_eq!(
+        fs::read(root.join("rebuilt/root/.ait-metadata.1/metadata.json")).unwrap(),
+        b"original"
+    );
+    assert_eq!(
+        fs::read(root.join("rebuilt/root/metadata.json")).unwrap(),
+        b"another original"
+    );
+    assert!(!root.join("rebuilt/root/.ait-metadata.2").exists());
 }

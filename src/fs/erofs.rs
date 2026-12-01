@@ -97,6 +97,27 @@ pub fn unpack(
     mount_point: String,
     threads: Option<NonZeroUsize>,
 ) -> Result<()> {
+    unpack_workspace(path, workspace, portable, mount_point, threads, false)
+}
+
+#[cfg(feature = "dump")]
+pub(crate) fn dump(
+    path: &Path,
+    workspace: &Path,
+    portable: bool,
+    threads: Option<NonZeroUsize>,
+) -> Result<()> {
+    unpack_workspace(path, workspace, portable, "/".into(), threads, true)
+}
+
+fn unpack_workspace(
+    path: &Path,
+    workspace: &Path,
+    portable: bool,
+    mount_point: String,
+    threads: Option<NonZeroUsize>,
+    flat: bool,
+) -> Result<()> {
     let device = open_device(path)?;
     let image = Filesystem::open(device.clone()).context("open EROFS image")?;
     let sb = image.superblock();
@@ -115,6 +136,7 @@ pub fn unpack(
         workspace,
         portable,
         mount_point,
+        flat,
         |jobs, progress| {
             let workers = workers.min(jobs.len());
             if workers <= 1 {

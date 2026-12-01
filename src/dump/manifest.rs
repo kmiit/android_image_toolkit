@@ -26,7 +26,11 @@ struct Entry {
     digest: Option<[u8; 32]>,
 }
 
-pub(super) fn write(root: &Path, threads: Option<NonZeroUsize>) -> Result<()> {
+pub(super) fn write(
+    root: &Path,
+    threads: Option<NonZeroUsize>,
+    metadata_dir: Option<&Path>,
+) -> Result<()> {
     progress::stage("Collecting files for the dump manifests");
     let mut entries = Vec::new();
     let mut directories = vec![String::new()];
@@ -84,7 +88,7 @@ pub(super) fn write(root: &Path, threads: Option<NonZeroUsize>) -> Result<()> {
             })?;
     }
 
-    let directory = manifest_directory(root)?;
+    let directory = manifest_directory(metadata_dir.unwrap_or(root))?;
     let mut listing = BufWriter::new(File::create_new(directory.join(FILES))?);
     let mut checksums = BufWriter::new(File::create_new(directory.join(SHA256))?);
     let progress = progress::count(
