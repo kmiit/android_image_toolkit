@@ -85,7 +85,7 @@ fn dump_extracts_all_partitions_and_files_from_deflated_ota() {
         fs::read(root.join("out/payload.bin.dump/vendor.img")).unwrap(),
         vendor
     );
-    let work = root.join("out/payload.bin.dump/system.img.dump");
+    let work = root.join("out/payload.bin.dump/system");
     assert_eq!(
         fs::read(work.join("root/etc/build.prop")).unwrap(),
         b"ro.test=image\n"
@@ -344,6 +344,9 @@ fn dump_walks_a_directory_of_images_with_an_output_inside_it() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     fs::create_dir_all(root.join("firmware/images")).unwrap();
+    fs::create_dir(root.join("firmware/images/recovery")).unwrap();
+    fs::write(root.join("firmware/images/recovery/original"), b"kept").unwrap();
+    fs::write(root.join("firmware/images/recovery.1"), b"kept too").unwrap();
     fs::write(root.join("firmware/flash.sh"), b"script\n").unwrap();
     fs::write(root.join("firmware/images/unknown.img"), b"unknown").unwrap();
     let mut image = vec![0; 4096];
@@ -355,8 +358,16 @@ fn dump_walks_a_directory_of_images_with_an_output_inside_it() {
     }
     succeeds(root, &["dump", "firmware", "firmware/images/out"]);
     let result = root.join("firmware/images/out");
-    assert!(result.join("boot.img.dump/header.bin").is_file());
-    assert!(result.join("images/recovery.img.dump/header.bin").is_file());
+    assert!(result.join("boot/header.bin").is_file());
+    assert!(result.join("images/recovery.2/header.bin").is_file());
+    assert_eq!(
+        fs::read(result.join("images/recovery/original")).unwrap(),
+        b"kept"
+    );
+    assert_eq!(
+        fs::read(result.join("images/recovery.1")).unwrap(),
+        b"kept too"
+    );
     assert_eq!(
         fs::read(result.join("images/unknown.img")).unwrap(),
         b"unknown"
@@ -366,7 +377,7 @@ fn dump_walks_a_directory_of_images_with_an_output_inside_it() {
     let list = fs::read_to_string(result.join("all_files.txt")).unwrap();
     assert!(
         list.lines()
-            .any(|line| line == "images/recovery.img.dump/header.bin")
+            .any(|line| line == "images/recovery.2/header.bin")
     );
     assert!(result.join("all_files.sha256").is_file());
 }
@@ -462,8 +473,8 @@ fn dump_recursively_extracts_compressed_tar_with_links() {
     }
     #[cfg(feature = "boot")]
     {
-        assert!(root.join("out/images/boot.img.dump/header.bin").is_file());
-        assert!(!root.join("package/images/boot.img.dump").exists());
+        assert!(root.join("out/images/boot/header.bin").is_file());
+        assert!(!root.join("package/images/boot").exists());
     }
     assert!(root.join("out/all_files.sha256").is_file());
 

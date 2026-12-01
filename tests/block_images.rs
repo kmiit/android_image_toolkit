@@ -60,12 +60,18 @@ fn dump_merges_sparse_super_fragments_and_rejects_incomplete_sets() {
     assert!(!root.join("partial").exists());
     let dumped = ait(root, &["dump", "fragments", "out"]);
     assert!(dumped.status.success(), "{dumped:?}");
-    assert_eq!(
-        fs::read(root.join("out/super.img.dump/vendor.img")).unwrap(),
-        vendor
-    );
+    assert_eq!(fs::read(root.join("out/super/vendor.img")).unwrap(), vendor);
     assert!(root.join("out/super.img_sparsechunk.0").is_file());
     assert!(root.join("out/super.img_sparsechunk.1").is_file());
+    fs::copy(root.join("super.img"), root.join("fragments/super.img")).unwrap();
+    let both = ait(root, &["dump", "fragments", "both"]);
+    assert!(both.status.success(), "{both:?}");
+    for directory in ["super", "super.1"] {
+        assert_eq!(
+            fs::read(root.join("both").join(directory).join("vendor.img")).unwrap(),
+            vendor
+        );
+    }
     #[cfg(feature = "sparse")]
     {
         let merged = ait(root, &["sparse", "merge", "joined.img", first, second]);
@@ -525,14 +531,14 @@ fn sdat_applies_ranges_and_rejects_trailing_brotli_data() {
         let result = ait(root, &["dump", "inputs", "out"]);
         assert!(result.status.success(), "{result:?}");
         assert_eq!(
-            fs::read(root.join("out/system.transfer.list.dump/system.img")).unwrap(),
+            fs::read(root.join("out/system/system.img")).unwrap(),
             expected
         );
         let nested = ait(root, &["dump", "inputs", "inputs/out"]);
         assert!(nested.status.success(), "{nested:?}");
         assert!(!root.join("inputs/out/out").exists());
         assert_eq!(
-            fs::read(root.join("inputs/out/system.transfer.list.dump/system.img")).unwrap(),
+            fs::read(root.join("inputs/out/system/system.img")).unwrap(),
             expected
         );
     }

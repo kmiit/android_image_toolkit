@@ -86,7 +86,7 @@ ait dump fastboot-rom.tgz rom-dump
 ait dump extracted-rom/images image-dump
 ```
 
-`dump` 支持 ZIP、TAR（含 `.tar.md5`）、7z、OTA payload、super 及已启用的镜像格式。它保留原始文件，并将嵌套镜像展开到对应的 `<文件名>.dump/`。boot 内核保存在 `boot.img.dump/kernel`，内核模块随分区或 ramdisk 的目录树导出。启用 `dtb` 时，独立设备树会导出成同名的 `dtb/01_dtbdump_<model>.dtb` 和 `dts/01_dtbdump_<model>.dts`。导出的 DTB 按 FDT 头记录的长度截取，省略尾部填充和 AVB 数据。
+`dump` 支持 ZIP、TAR（含 `.tar.md5`）、7z、OTA payload、super 及已启用的镜像格式。它保留原始文件，并用分区名命名 `.img` 和 `.simg` 镜像的工作区，例如将 `system.img` 展开到 `system/`。名称已被占用时使用 `system.1/`、`system.2/` 等可用目录。嵌套归档展开到 `<文件名>.dump/`。boot 内核保存在 `boot/kernel`，内核模块随分区或 ramdisk 的目录树导出。启用 `dtb` 时，独立设备树会导出成同名的 `dtb/01_dtbdump_<model>.dtb` 和 `dts/01_dtbdump_<model>.dts`。导出的 DTB 按 FDT 头记录的长度截取，省略尾部填充和 AVB 数据。
 
 目录或归档中的 `super.img_sparsechunk.N` 和 `system.img.sparsechunk.N` 会按数字顺序合并，编号需要从 0 开始且连续。也可以用 `ait sparse merge super.img super.img_sparsechunk.0 super.img_sparsechunk.1` 显式生成 raw 镜像。
 
@@ -96,7 +96,7 @@ ait dump extracted-rom/images image-dump
 
 `unpack` 解开线刷包的归档目录和镜像。`dump` 还会提取其中的分区和文件。两者都直接流式读取 gzip TAR（`.tgz`、`.tar.gz`）和 Zstd TAR（`.tzst`、`.tar.zst`、`.tar.zstd`）。
 
-目录输入保留各镜像的相对路径，在对应的 `<文件名>.dump/` 下生成工作区。输出目录也可以放在输入目录内，例如 `ait dump images images/out`。
+目录输入保留各镜像的相对路径。输出目录也可以放在输入目录内，例如 `ait dump images images/out`。
 
 ### 提取指定分区
 

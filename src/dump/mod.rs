@@ -81,6 +81,25 @@ enum Kind {
     DeviceTree,
 }
 
+impl Kind {
+    fn partition_name<'a>(&'a self, input: &'a Path) -> Option<&'a str> {
+        match self {
+            Self::Archive(_) => None,
+            #[cfg(feature = "payload")]
+            Self::Payload => None,
+            #[cfg(feature = "sdat")]
+            Self::BlockOta { partition, .. } => Some(partition),
+            _ if input.extension().is_some_and(|extension| {
+                extension.eq_ignore_ascii_case("img") || extension.eq_ignore_ascii_case("simg")
+            }) =>
+            {
+                input.file_stem()?.to_str()
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Args {
     /// Create a dump with the default extraction options.
     pub fn new(input: impl Into<PathBuf>, directory: impl Into<PathBuf>) -> Self {
@@ -242,9 +261,9 @@ impl Args {
                         } else {
                             kind
                         };
-                    let mut name = entry.file_name();
-                    name.push(".dump");
-                    self.expand(&path, &directory.join(name), kind, layer)
+                    let output =
+                        workspace_path(&directory, &entry.file_name(), kind.partition_name(&path))?;
+                    self.expand(&path, &output, kind, layer)
                         .with_context(|| format!("dump {}", path.display()))?;
                 }
             }
@@ -255,11 +274,7 @@ impl Args {
                 let merged = tempfile::tempdir_in(&directory)?;
                 let name = format!("{image}.img");
                 let raw = merged.path().join(&name);
-                let output = directory.join(if directory.join(&name).try_exists()? {
-                    format!("{name}.merged.dump")
-                } else {
-                    format!("{name}.dump")
-                });
+                let output = workspace_path(&directory, OsStr::new(&name), Some(&image))?;
                 crate::block::sparse::merge(&parts, &raw)
                     .with_context(|| format!("merge split sparse image {name}"))?;
                 if let Some(kind) = identify(&raw, false)? {
@@ -273,6 +288,33 @@ impl Args {
             }
         }
         Ok(())
+    }
+}
+
+fn workspace_path(
+    directory: &Path,
+    input_name: &OsStr,
+    partition: Option<&str>,
+) -> Result<PathBuf> {
+    let Some(partition) = partition
+        .filter(|name| !matches!(*name, "." | "..") && files::check_component(name).is_ok())
+    else {
+        let mut name = input_name.to_os_string();
+        name.push(".dump");
+        return Ok(directory.join(name));
+    };
+
+    let mut output = directory.join(partition);
+    let mut suffix = 0;
+    loop {
+        match output.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(output),
+            Err(error) => return Err(error).with_context(|| format!("stat {}", output.display())),
+            Ok(_) => {
+                suffix += 1;
+                output = directory.join(format!("{partition}.{suffix}"));
+            }
+        }
     }
 }
 
