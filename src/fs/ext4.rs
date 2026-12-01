@@ -325,12 +325,16 @@ fn populate(image: &Filesystem, tree: &Tree) -> Result<()> {
         inode_by_path.insert(path, inode);
     }
     // Directory timestamps change while creating children. Restore metadata after all entries exist.
-    progress::stage("Applying ext4 inode metadata");
-    for (path, node) in tree
+    let nodes = tree
         .nodes
         .iter()
-        .filter(|(_, node)| node.hardlink.is_none())
-    {
+        .filter(|(_, node)| node.hardlink.is_none());
+    let progress = progress::count(
+        "Applying ext4 inode metadata",
+        Unit::Items("inodes"),
+        Some(nodes.clone().count() as u64),
+    );
+    for (path, node) in nodes {
         let inode = inode_by_path[path.as_str()];
         let entry = &node.entry;
         image.apply_chown_ino(inode, entry.uid, entry.gid)?;
@@ -348,6 +352,7 @@ fn populate(image: &Filesystem, tree: &Tree) -> Result<()> {
             entry.mtime,
             entry.mtime_nsec,
         )?;
+        progress.advance(1);
     }
     Ok(())
 }

@@ -86,6 +86,7 @@ pub fn run(
         manifest.partitions.push(update);
     }
     if let Some(path) = dynamic_partitions {
+        progress::stage(format_args!("Reading dynamic partition layout {path:?}"));
         manifest.dynamic_partition_metadata = Some(
             read_dynamic_layout(path, &manifest.partitions)
                 .with_context(|| format!("read dynamic partition layout {}", path.display()))?,
@@ -96,8 +97,12 @@ pub fn run(
     compressed.rewind()?;
 
     let mut write_data = |output: &mut dyn Write| -> Result<()> {
-        let progress = progress::count("Writing OTA payload data", Unit::Bytes, Some(blob_offset));
         for (image, partition) in images.iter_mut().zip(&manifest.partitions) {
+            let progress = progress::count(
+                format_args!("Writing payload data for {}", partition.partition_name),
+                Unit::Bytes,
+                unpayload::partition::new_size(partition),
+            );
             image.rewind()?;
             for operation in &partition.operations {
                 let size = operation.dst_extents[0].num_blocks.unwrap() as usize * BLOCK;
@@ -110,7 +115,7 @@ pub fn run(
                             == length,
                         "truncated staged compressed data"
                     );
-                    progress.advance(length);
+                    progress.advance(size as u64);
                     continue;
                 }
                 let chunk = &mut buffer[..size];
@@ -121,6 +126,7 @@ pub fn run(
                         "partition {} changed during packing",
                         partition.partition_name
                     );
+                    progress.advance(size as u64);
                     continue;
                 }
                 let copied = kind == OperationType::SourceCopy;
@@ -136,8 +142,8 @@ pub fn run(
                 );
                 if !copied {
                     output.write_all(chunk)?;
-                    progress.advance(size as u64);
                 }
+                progress.advance(size as u64);
             }
             ensure!(
                 image.read(&mut buffer[..1])? == 0,

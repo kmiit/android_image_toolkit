@@ -107,6 +107,7 @@ pub(super) struct SignedPayload<'a> {
 
 impl<'a> SignedPayload<'a> {
     pub fn new(manifest: &[u8], data_size: u64, key: &'a PrivateKey) -> Result<Self> {
+        crate::progress::stage("Signing OTA payload metadata");
         let signature_len = signature_message(vec![0; key.size()])?.len();
         let mut manifest = manifest.to_vec();
         for (tag, value) in [(4, data_size), (5, signature_len as u64)] {
@@ -148,6 +149,7 @@ impl<'a> SignedPayload<'a> {
             digest: Sha256::new_with_prefix(&self.header),
         };
         write_data(&mut writer)?;
+        crate::progress::stage("Signing OTA payload digest");
         let signature = signature_message(
             self.key
                 .pkcs1v15_sign_prehash::<Sha256>(&writer.digest.finalize())?,

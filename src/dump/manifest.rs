@@ -31,7 +31,11 @@ pub(super) fn write(
     threads: Option<NonZeroUsize>,
     metadata_dir: Option<&Path>,
 ) -> Result<()> {
-    progress::stage("Collecting files for the dump manifests");
+    let progress = progress::count(
+        "Collecting files for the dump manifests",
+        Unit::Items("paths"),
+        None,
+    );
     let mut entries = Vec::new();
     let mut directories = vec![String::new()];
     while let Some(directory) = directories.pop() {
@@ -54,6 +58,7 @@ pub(super) fn write(
                     digest: None,
                 });
             }
+            progress.advance(1);
         }
     }
     entries.sort_unstable_by(|left, right| left.path.cmp(&right.path));

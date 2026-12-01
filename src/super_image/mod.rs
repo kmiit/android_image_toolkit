@@ -364,31 +364,41 @@ fn extract(
         .or_else(|| thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get)
         .min(jobs.len());
-    let bytes = jobs
-        .iter()
-        .flat_map(|part| extents(metadata, part))
-        .try_fold(0u64, |size, extent| {
-            size.checked_add(extent.num_sectors.checked_mul(LP_SECTOR_SIZE)?)
-        });
     let progress = progress::count(
         format_args!("Extracting super partitions from {image:?}"),
-        Unit::Bytes,
-        bytes,
+        Unit::Items("partitions"),
+        Some(jobs.len() as u64),
     );
+    let reporter = progress::reporter();
     files::directory(directory, |directory| {
         let extract = |&part: &&LpMetadataPartition| -> Result<()> {
-            let mut input = files::open(image)?;
-            let mut output = File::create_new(directory.join(format!("{}.img", part.name)))?;
-            write_partition(
-                metadata,
-                part,
-                &mut input,
-                image_size,
-                chunks,
-                &mut output,
-                &progress,
-            )
-            .with_context(|| format!("extract logical partition {:?}", part.name))
+            let bytes = extents(metadata, part)
+                .iter()
+                .try_fold(0u64, |size, extent| {
+                    size.checked_add(extent.num_sectors.checked_mul(LP_SECTOR_SIZE)?)
+                });
+            let step = reporter.count(
+                format_args!("Extracting super partition {}", part.name),
+                Unit::Bytes,
+                bytes,
+            );
+            let result = (|| {
+                let mut input = files::open(image)?;
+                let mut output = File::create_new(directory.join(format!("{}.img", part.name)))?;
+                write_partition(
+                    metadata,
+                    part,
+                    &mut input,
+                    image_size,
+                    chunks,
+                    &mut output,
+                    &step.counter(),
+                )
+            })();
+            step.finish(result.is_ok());
+            result.with_context(|| format!("extract logical partition {:?}", part.name))?;
+            progress.advance(1);
+            Ok(())
         };
         if workers <= 1 {
             jobs.iter().try_for_each(extract)

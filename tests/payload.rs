@@ -253,23 +253,42 @@ fn pack_extracts_only_selected_partitions_and_rejects_data_corruption() {
         "{}",
         String::from_utf8_lossy(&packed.stderr)
     );
+    let progress = String::from_utf8_lossy(&packed.stderr);
+    for partition in ["boot", "vendor"] {
+        assert!(progress.contains(&format!("Preparing OTA partition \"{partition}\" finished")));
+        assert!(progress.contains(&format!("Writing payload data for {partition} finished")));
+    }
     let extracted = run(&["extract", "payload.bin", "unpacked", "-p", "boot"]);
     assert!(
         extracted.status.success(),
         "{}",
         String::from_utf8_lossy(&extracted.stderr)
     );
+    let progress = String::from_utf8_lossy(&extracted.stderr);
+    let writing = progress
+        .find("Writing OTA partition boot finished")
+        .unwrap();
+    let verifying = progress
+        .find("Verifying OTA partition boot finished")
+        .unwrap();
+    let partition = progress
+        .find("Extracting OTA partition boot finished")
+        .unwrap();
+    assert!(writing < verifying && verifying < partition);
+    assert!(progress.contains("Extracting OTA partitions finished  1 / 1 (100%) partitions"));
+    assert!(!progress.contains("OTA partition vendor"));
     assert_eq!(fs::read(root.join("unpacked/boot.img")).unwrap(), boot);
     assert!(!root.join("unpacked/vendor.img").exists());
 
     let mut corrupted = fs::read(root.join("payload.bin")).unwrap();
     *corrupted.last_mut().unwrap() ^= 1;
     fs::write(root.join("broken.bin"), &corrupted).unwrap();
-    assert!(
-        !run(&["extract", "broken.bin", "broken", "-p", "vendor"])
-            .status
-            .success()
-    );
+    let broken = run(&["extract", "broken.bin", "broken", "-p", "vendor"]);
+    assert!(!broken.status.success());
+    let progress = String::from_utf8_lossy(&broken.stderr);
+    assert!(progress.contains("Writing OTA partition vendor failed"));
+    assert!(progress.contains("Extracting OTA partition vendor failed"));
+    assert!(progress.contains("Extracting OTA partitions failed"));
     assert!(!root.join("broken").exists());
 }
 

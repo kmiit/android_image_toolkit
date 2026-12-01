@@ -131,6 +131,7 @@ impl Metadata {
         };
         payload.write_all(header)?;
         write_data(&mut payload)?;
+        crate::progress::stage("Writing OTA ZIP properties and metadata");
         let hash = STANDARD.encode(payload.hash.finalize());
         zip.start_file(PROPERTIES, options)?;
         writeln!(

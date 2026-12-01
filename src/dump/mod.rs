@@ -173,7 +173,12 @@ impl Args {
 
     fn expand(&self, input: &Path, output: &Path, kind: Kind, layer: usize) -> Result<()> {
         ensure!(layer < MAX_LAYERS, "too many layers of nested firmware");
-        progress::stage(format_args!("Extracting {input:?}"));
+        progress::scope(format_args!("Dumping {input:?}"), || {
+            self.expand_image(input, output, kind, layer)
+        })
+    }
+
+    fn expand_image(&self, input: &Path, output: &Path, kind: Kind, layer: usize) -> Result<()> {
         let boot_parts = match &kind {
             #[cfg(feature = "boot")]
             Kind::Boot => true,

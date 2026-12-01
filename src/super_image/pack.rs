@@ -13,7 +13,7 @@ use liblp::{
 };
 use lp_sparse::is_sparse_image;
 
-use crate::files;
+use crate::{files, progress};
 
 use super::{open_sparse, valid_name};
 
@@ -107,6 +107,7 @@ pub fn pack(output: &Path, options: &PackOptions) -> Result<()> {
     }
     let mut images = HashMap::new();
     for part in &options.partitions {
+        progress::stage(format_args!("Preparing super partition {}", part.name));
         ensure!(
             valid_name(&part.name),
             "invalid partition name {:?}",
@@ -138,6 +139,7 @@ pub fn repack(
     slot: u32,
     sparse: bool,
 ) -> Result<()> {
+    progress::stage(format_args!("Reading super template {template:?}"));
     let (mut metadata, empty) = super::read_template(template, slot)?;
     ensure!(
         metadata.block_devices.len() == 1,
@@ -232,6 +234,7 @@ pub fn repack(
     // Allocate in partition table order so extents stay ordered on the device.
     for part in &metadata.partitions {
         if let Some(image) = images.get(&part.name) {
+            progress::stage(format_args!("Preparing super partition {}", part.name));
             let size = image_size(image, block_size)
                 .with_context(|| format!("read partition image {}", image.display()))?;
             if size == 0 {
@@ -257,7 +260,7 @@ fn write_image(
     sparse: bool,
 ) -> Result<()> {
     files::write_named(output, |temporary| {
-        crate::progress::stage(format_args!("Building super image layout for {output:?}"));
+        progress::stage(format_args!("Building super image layout for {output:?}"));
         let mut builder = ImageBuilder::new(
             metadata,
             metadata.geometry.logical_block_size,
@@ -265,7 +268,7 @@ fn write_image(
             sparse,
         )?;
         builder.build()?;
-        crate::progress::stage(format_args!("Writing super image {output:?}"));
+        progress::stage(format_args!("Writing super image {output:?}"));
         builder.export(temporary.path())?;
         Ok(())
     })

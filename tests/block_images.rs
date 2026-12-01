@@ -186,7 +186,11 @@ fn compresses_a_standalone_brotli_stream_and_rejects_trailing_bytes() {
     );
     assert!(compressed.status.success(), "{compressed:?}");
     assert!(compressed.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&compressed.stderr).contains("compression compress finished"));
+    let progress = String::from_utf8_lossy(&compressed.stderr);
+    assert!(progress.contains("compression compress finished"));
+    assert!(progress.lines().any(|line| {
+        line.contains("Compressing \"source.img\" finished") && line.ends_with("(100%)")
+    }));
     let decoded = ait(
         root,
         &[
@@ -213,7 +217,9 @@ fn compresses_a_standalone_brotli_stream_and_rejects_trailing_bytes() {
         &["compression", "decompress", "source.img.br", "invalid.img"],
     );
     assert!(!invalid.status.success(), "{invalid:?}");
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("compression decompress failed"));
+    let progress = String::from_utf8_lossy(&invalid.stderr);
+    assert!(progress.contains("Decompressing \"source.img.br\" failed"));
+    assert!(progress.contains("compression decompress failed"));
     assert!(!root.join("invalid.img").exists());
 }
 
@@ -442,6 +448,16 @@ fn super_extract_uses_backup_metadata_and_parallelizes_sparse_extents() {
                 ],
             );
             assert!(result.status.success(), "{result:?}");
+            let progress = String::from_utf8_lossy(&result.stderr);
+            for name in ["system_a", "vendor_a"] {
+                let label = format!("Extracting super partition {name} finished");
+                assert!(
+                    progress
+                        .lines()
+                        .any(|line| line.contains(&label) && line.ends_with("(100%)"))
+                );
+            }
+            assert!(progress.contains("finished  2 / 2 (100%) partitions"));
             for (name, bytes) in [("system_a.img", &contents), ("vendor_a.img", &vendor)] {
                 assert_eq!(fs::read(root.join(&output).join(name)).unwrap(), *bytes);
             }

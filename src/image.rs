@@ -1,4 +1,7 @@
-use std::io::{self, Read, Seek, Write};
+use std::{
+    fmt::Display,
+    io::{self, Read, Seek, Write},
+};
 
 use anyhow::{Result, ensure};
 
@@ -25,12 +28,13 @@ pub fn check_range(offset: u64, size: u64, len: u64, name: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn copy_exact(input: &mut impl Read, output: &mut impl Write, len: u64) -> Result<()> {
-    let progress = crate::progress::count(
-        "Copying image data",
-        crate::progress::Unit::Bytes,
-        Some(len),
-    );
+pub fn copy_exact(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    len: u64,
+    description: impl Display,
+) -> Result<()> {
+    let progress = crate::progress::count(description, crate::progress::Unit::Bytes, Some(len));
     ensure!(
         progress.copy(input, output, len)? == len,
         "unexpected end of input"
@@ -45,5 +49,5 @@ pub fn copy_at(
     len: u64,
 ) -> Result<()> {
     input.seek(io::SeekFrom::Start(offset))?;
-    copy_exact(input, output, len)
+    copy_exact(input, output, len, "Copying image data")
 }

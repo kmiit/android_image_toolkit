@@ -69,10 +69,17 @@ fn dump_extracts_all_partitions_and_files_from_deflated_ota() {
             ("app.apk", &apk),
         ],
     );
-    succeeds(
+    let dumped = run(
         root,
         &["dump", "ota.zip", "out", "--threads", "2", "--portable"],
     );
+    assert!(dumped.status.success(), "{dumped:?}");
+    let progress = String::from_utf8_lossy(&dumped.stderr);
+    assert!(progress.lines().any(|line| {
+        line.contains("system.img") && line.contains("Writing filesystem metadata finished")
+    }));
+    assert!(progress.contains("Calculating SHA-256 finished"));
+    assert!(progress.contains("Writing file manifests finished"));
 
     assert_eq!(fs::read(root.join("out/payload.bin")).unwrap(), payload);
     assert_eq!(

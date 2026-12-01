@@ -149,7 +149,11 @@ pub(super) fn unpack(
 ) -> Result<()> {
     use crate::progress::{self, Unit};
 
-    progress::stage(format_args!("Reading filesystem entries for {workspace:?}"));
+    let scanning = progress::count(
+        format_args!("Reading filesystem entries for {workspace:?}"),
+        Unit::Items("entries"),
+        None,
+    );
     files::directory(workspace, |workspace| {
         let root = workspace_host::create_root(workspace, flat)?;
         let mut entries = BTreeMap::new();
@@ -160,6 +164,7 @@ pub(super) fn unpack(
             jobs: Vec::new(),
             hardlinks: Vec::new(),
             layout: Layout::for_unpack(portable),
+            scanning,
         };
         state.visit(image, image.root(), "", &mut entries)?;
         let bytes = state
@@ -172,10 +177,18 @@ pub(super) fn unpack(
             bytes,
         );
         extract_files(&state.jobs, &progress)?;
-        progress::stage("Writing filesystem metadata");
-        for (first, alias) in &state.hardlinks {
-            state.layout.make_hardlink(&root, first, alias)?;
+        if !state.hardlinks.is_empty() {
+            let progress = progress::count(
+                "Restoring filesystem hard links",
+                Unit::Items("links"),
+                Some(state.hardlinks.len() as u64),
+            );
+            for (first, alias) in &state.hardlinks {
+                state.layout.make_hardlink(&root, first, alias)?;
+                progress.advance(1);
+            }
         }
+        progress::stage("Writing filesystem metadata");
         let metadata = workspace_host::create_metadata_dir(workspace, flat)?;
         let entries = export_metadata(&metadata, &mount_point, entries)?;
         let output = File::create_new(metadata.join("metadata.json"))?;
@@ -275,6 +288,7 @@ struct Extractor<'a> {
     jobs: Vec<FileJob>,
     hardlinks: Vec<(PathBuf, PathBuf)>,
     layout: Layout,
+    scanning: crate::progress::Counter,
 }
 
 impl Extractor<'_> {
@@ -299,6 +313,7 @@ impl Extractor<'_> {
             entries.insert(name.to_owned(), entry).is_none(),
             "duplicate path {name:?}"
         );
+        self.scanning.advance(1);
         match kind {
             DIR => {
                 ensure!(
@@ -580,9 +595,13 @@ impl Tree {
     }
 
     pub fn verify_labels(&self, image: &impl Image) -> Result<()> {
-        crate::progress::stage("Verifying rebuilt filesystem metadata");
+        let progress = crate::progress::count(
+            "Verifying rebuilt filesystem metadata",
+            crate::progress::Unit::Items("entries"),
+            Some(self.nodes.len() as u64),
+        );
         let mut visited = 0;
-        self.verify_at(image, "", image.root(), &mut visited)?;
+        self.verify_at(image, "", image.root(), &mut visited, &progress)?;
         ensure!(
             visited == self.nodes.len(),
             "rebuilt filesystem is missing paths"
@@ -596,6 +615,7 @@ impl Tree {
         path: &str,
         inode: u64,
         seen: &mut usize,
+        progress: &crate::progress::Counter,
     ) -> Result<()> {
         let expected = &self
             .nodes
@@ -612,10 +632,11 @@ impl Tree {
             "SELinux label mismatch on {path:?}"
         );
         *seen += 1;
+        progress.advance(1);
         if expected.kind() == DIR {
             for (child, inode) in image.children(inode)? {
                 if let Some(name) = child_name(path, &child)? {
-                    self.verify_at(image, &name, inode, seen)?;
+                    self.verify_at(image, &name, inode, seen, progress)?;
                 }
             }
         }

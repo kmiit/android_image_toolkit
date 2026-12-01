@@ -1,16 +1,17 @@
 use std::{
+    collections::HashMap,
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use anyhow::{Context, Result};
 pub use unpayload::ExtractOptions;
-use unpayload::{Event, LocalFile, Payload};
+use unpayload::{Error, Event, LocalFile, Payload};
 
 use crate::{
     files,
-    progress::{self, Unit},
+    progress::{self, Counter, Reporter, RunningStep, Unit},
 };
 
 #[cfg(feature = "payload-pack")]
@@ -189,41 +190,132 @@ pub fn run(command: Command) -> Result<()> {
 
 pub fn extract(input: &Path, options: &ExtractOptions) -> Result<()> {
     let payload = open(input)?;
-    let stage = if options.verify {
-        "Extracting and verifying OTA partitions"
-    } else {
-        "Extracting OTA partitions"
-    };
-    let progress = progress::count(stage, Unit::Bytes, None);
+    let reporter = progress::reporter();
+    let progress = progress::count("Extracting OTA partitions", Unit::Items("partitions"), None);
     files::directory(&options.output_dir, |_| {
-        payload
-            .extract(options, &|event| match event {
-                Event::Started { partitions } => {
-                    let total = partitions.iter().try_fold(0u64, |total, (name, size)| {
-                        let total = total.checked_add(*size)?;
-                        if !options.verify {
-                            return Some(total);
-                        }
-                        let partition = payload
-                            .partitions()
-                            .iter()
-                            .find(|partition| partition.partition_name == *name)?;
-                        total.checked_add(partition.new_partition_info.as_ref()?.size?)
-                    });
-                    progress.set_total(total);
+        if !reporter.enabled() {
+            payload
+                .extract(options, &|_| ())
+                .context("extract Android OTA partitions")?;
+            return Ok(());
+        }
+        let jobs = OnceLock::<HashMap<String, PartitionProgress>>::new();
+        let result = payload.extract(options, &|event| match event {
+            Event::Started { partitions } => {
+                progress.set_total(Some(partitions.len() as u64));
+                jobs.get_or_init(|| {
+                    partitions
+                        .iter()
+                        .map(|&(name, bytes)| {
+                            (
+                                name.to_owned(),
+                                PartitionProgress::start(&reporter, name, bytes, options.verify),
+                            )
+                        })
+                        .collect()
+                });
+            }
+            Event::Progress { partition, bytes } => {
+                if let Some(job) = jobs.get().and_then(|jobs| jobs.get(partition)) {
+                    job.advance(&reporter, partition, bytes);
                 }
-                Event::Progress { bytes, .. } => progress.advance(bytes),
-                // The backend reports the final hash only when a partition is complete.
-                Event::Extracted(image) if options.verify => progress.advance(image.size),
-                Event::Extracted(_) => {}
-            })
-            .context("extract Android OTA partitions")?;
+            }
+            Event::Extracted(image) => {
+                if let Some(job) = jobs.get().and_then(|jobs| jobs.get(&image.partition)) {
+                    job.finish(Some(image.size));
+                }
+                progress.advance(1);
+            }
+        });
+        if let Err(Error::Operation { partition, .. } | Error::Partition { partition, .. }) =
+            &result
+            && let Some(job) = jobs.get().and_then(|jobs| jobs.get(partition))
+        {
+            job.finish(None);
+        }
+        result.context("extract Android OTA partitions")?;
         Ok(())
     })
 }
 
+struct PartitionProgress {
+    writing: Counter,
+    write_bytes: u64,
+    verify: bool,
+    steps: Mutex<PartitionSteps>,
+}
+
+struct PartitionSteps {
+    phase: Option<RunningStep>,
+    overall: Option<RunningStep>,
+}
+
+impl PartitionProgress {
+    fn start(reporter: &Reporter, name: &str, write_bytes: u64, verify: bool) -> Self {
+        let overall = reporter.summary(format_args!("Extracting OTA partition {name}"));
+        let step = reporter.count(
+            format_args!("Writing OTA partition {name}"),
+            Unit::Bytes,
+            Some(write_bytes),
+        );
+        let writing = step.counter();
+        let job = Self {
+            writing,
+            write_bytes,
+            verify,
+            steps: Mutex::new(PartitionSteps {
+                phase: Some(step),
+                overall: Some(overall),
+            }),
+        };
+        if write_bytes == 0 {
+            job.begin_verification(reporter, name);
+        }
+        job
+    }
+
+    fn advance(&self, reporter: &Reporter, name: &str, bytes: u64) {
+        if bytes != 0 && self.writing.advance_and_get(bytes) == self.write_bytes {
+            self.begin_verification(reporter, name);
+        }
+    }
+
+    fn begin_verification(&self, reporter: &Reporter, name: &str) {
+        if self.verify {
+            let mut steps = self.steps.lock().unwrap();
+            if let Some(writing) = steps.phase.take() {
+                writing.finish(true);
+                steps.phase = Some(reporter.count(
+                    format_args!("Verifying OTA partition {name}"),
+                    Unit::Bytes,
+                    None,
+                ));
+            }
+        }
+    }
+
+    fn finish(&self, image_size: Option<u64>) {
+        let mut steps = self.steps.lock().unwrap();
+        let succeeded = image_size.is_some();
+        if let Some(step) = steps.phase.take() {
+            // The backend reports the final hash when the partition has been published.
+            if self.verify
+                && let Some(size) = image_size
+            {
+                let progress = step.counter();
+                progress.advance(size);
+                progress.set_total(Some(size));
+            }
+            step.finish(succeeded);
+        }
+        if let Some(step) = steps.overall.take() {
+            step.finish(succeeded);
+        }
+    }
+}
+
 fn open(input: &Path) -> Result<Payload> {
-    progress::stage("Opening Android OTA payload");
+    progress::stage(format_args!("Opening Android OTA payload {input:?}"));
     if let Some(url) = input
         .to_str()
         .filter(|part| part.starts_with("http://") || part.starts_with("https://"))

@@ -16,6 +16,7 @@ use crate::{
     avb::Footer,
     files,
     image::{as_u32, check_range, copy_at, copy_exact, le32, put_le32},
+    progress::{self, Unit},
 };
 
 const MODERN_PAGE_SIZE: u32 = 4096;
@@ -426,6 +427,7 @@ fn info(path: &Path) -> Result<()> {
 }
 
 pub fn unpack(path: &Path, directory: &Path) -> Result<()> {
+    progress::stage(format_args!("Reading boot image header from {path:?}"));
     let mut input = files::open(path)?;
     let len = input.metadata()?.len();
     let footer = Footer::read(&mut input, len)?;
@@ -442,27 +444,47 @@ pub fn unpack(path: &Path, directory: &Path) -> Result<()> {
             {
                 continue;
             }
-            let mut output = File::create_new(directory.join(name))?;
-            copy_at(&mut input, &mut output, located.offset, located.size)?;
+            extract_section(&mut input, directory, name, located.offset, located.size)?;
         }
         visit_fragments(
             &mut input,
             &header,
             &sections,
             |input, index, offset, size, _| {
-                let mut output = File::create_new(directory.join(fragment_name(index)))?;
-                copy_at(input, &mut output, offset, size)
+                extract_section(input, directory, &fragment_name(index), offset, size)
             },
         )?;
         if payload_len > end {
-            let mut output = File::create_new(directory.join("trailing.bin"))?;
-            copy_at(&mut input, &mut output, end, payload_len - end)?;
+            extract_section(
+                &mut input,
+                directory,
+                "trailing.bin",
+                end,
+                payload_len - end,
+            )?;
         }
         if let Some(footer) = footer {
             footer.extract(&mut input, directory)?;
         }
         Ok(())
     })
+}
+
+fn extract_section(
+    input: &mut File,
+    directory: &Path,
+    name: &str,
+    offset: u64,
+    size: u64,
+) -> Result<()> {
+    let mut output = File::create_new(directory.join(name))?;
+    input.seek(SeekFrom::Start(offset))?;
+    copy_exact(
+        input,
+        &mut output,
+        size,
+        format_args!("Extracting boot section {name}"),
+    )
 }
 
 fn fragment_name(index: u64) -> String {
@@ -500,15 +522,20 @@ impl Payload {
 
     fn write(&self, output: &mut File) -> Result<()> {
         if self.size > 0 {
-            copy_exact(&mut self.open()?, output, self.size)?;
+            copy_exact(
+                &mut self.open()?,
+                output,
+                self.size,
+                format_args!("Writing boot section {:?}", self.path),
+            )?;
         }
         Ok(())
     }
 
     fn hash(&self, hash: &mut Sha1) -> Result<()> {
-        let progress = crate::progress::count(
+        let progress = progress::count(
             format_args!("Hashing boot section {:?}", self.path),
-            crate::progress::Unit::Bytes,
+            Unit::Bytes,
             Some(self.size),
         );
         if self.size > 0 {
@@ -540,6 +567,11 @@ fn write_vendor_table(
     fragments: &[Payload],
     output: &mut File,
 ) -> Result<()> {
+    let progress = progress::count(
+        "Writing vendor ramdisk table",
+        Unit::Items("entries"),
+        Some(fragments.len() as u64),
+    );
     let mut input = table.open()?;
     let mut offset = 0;
     let mut fields = [0; 8];
@@ -552,8 +584,13 @@ fn write_vendor_table(
         );
         put_le32(&mut fields, 4, as_u32(offset, "vendor ramdisk offset")?);
         output.write_all(&fields)?;
-        copy_exact(&mut input, output, entry_size - fields.len() as u64)?;
+        let remaining = entry_size - fields.len() as u64;
+        ensure!(
+            io::copy(&mut (&mut input).take(remaining), output)? == remaining,
+            "unexpected end of input"
+        );
         offset += fragment.size;
+        progress.advance(1);
     }
     Ok(())
 }
