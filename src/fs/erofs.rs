@@ -154,6 +154,7 @@ fn write_parallel(
     workers: usize,
     progress: &crate::progress::Counter,
 ) -> Result<()> {
+    let reporter = crate::progress::reporter();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
         .build()
@@ -170,7 +171,7 @@ fn write_parallel(
                 let image = reader
                     .as_ref()
                     .map_err(|error| anyhow::anyhow!("open EROFS worker: {error}"))?;
-                job.write(image, buffer, progress)
+                job.write(image, buffer, progress, &reporter)
             },
         )
     })

@@ -862,10 +862,12 @@ fn repack(
     })?;
     if !preserving {
         if stripped_signature {
-            eprintln!("ait: omitted the original boot v4 signature");
+            progress::message(format_args!("ait: omitted the original boot v4 signature"));
         }
         if directory.join("avb_footer.bin").exists() {
-            eprintln!("ait: omitted the original AVB footer and VBMeta");
+            progress::message(format_args!(
+                "ait: omitted the original AVB footer and VBMeta"
+            ));
         }
     }
     Ok(())

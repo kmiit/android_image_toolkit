@@ -187,6 +187,7 @@ fn compresses_a_standalone_brotli_stream_and_rejects_trailing_bytes() {
     assert!(compressed.status.success(), "{compressed:?}");
     assert!(compressed.stdout.is_empty());
     let progress = String::from_utf8_lossy(&compressed.stderr);
+    assert!(!progress.contains('\x1b'));
     assert!(progress.contains("compression compress finished"));
     assert!(progress.lines().any(|line| {
         line.contains("Compressing \"source.img\" finished") && line.ends_with("(100%)")

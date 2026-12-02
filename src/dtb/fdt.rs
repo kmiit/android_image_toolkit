@@ -263,17 +263,27 @@ pub(super) fn apply(
             sources.push(path);
         }
         progress::stage("Applying device tree overlays");
-        let status = command
-            .stdin(Stdio::null())
-            .stdout(output.try_clone()?)
-            .status()
-            .context("run embedded fdtoverlay")?;
+        command.stdin(Stdio::null()).stdout(output.try_clone()?);
+        let status = tool_status(&mut command).context("run embedded fdtoverlay")?;
         ensure!(
             status.success(),
             "device tree overlays {sources:?} failed with {status}"
         );
         Ok(())
     })
+}
+
+fn tool_status(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+    if progress::reporter().interactive() {
+        let output = command.stderr(Stdio::piped()).output()?;
+        if !output.stderr.is_empty() {
+            let message = String::from_utf8_lossy(&output.stderr);
+            progress::message(format_args!("{}", message.trim_end_matches(['\r', '\n'])));
+        }
+        Ok(output.status)
+    } else {
+        command.status()
+    }
 }
 
 fn embedded_command(directory: &Path, name: &str, binary: &[u8]) -> Result<Command> {
@@ -310,13 +320,12 @@ fn execute(
         let mut command = embedded_command(directory.path(), "dtc", DTC)?;
         command.args(["-I", from, "-O", to, "-o", "-"]);
         configure(&mut command);
-        let status = command
+        command
             .arg("--")
             .arg(tool_path(&input))
             .stdin(Stdio::null())
-            .stdout(output.try_clone()?)
-            .status()
-            .context("run embedded DTC")?;
+            .stdout(output.try_clone()?);
+        let status = tool_status(&mut command).context("run embedded DTC")?;
         ensure!(
             status.success(),
             "device tree conversion failed with {status}"

@@ -361,8 +361,9 @@ pub(super) fn write_files(
     progress: &crate::progress::Counter,
 ) -> Result<()> {
     let mut buffer = vec![0; FILE_BUFFER_SIZE];
+    let reporter = crate::progress::reporter();
     jobs.iter()
-        .try_for_each(|job| job.write(image, &mut buffer, progress))
+        .try_for_each(|job| job.write(image, &mut buffer, progress, &reporter))
 }
 
 pub(super) struct FileJob {
@@ -379,9 +380,12 @@ impl FileJob {
         image: &impl Image,
         buffer: &mut [u8],
         progress: &crate::progress::Counter,
+        reporter: &crate::progress::Reporter,
     ) -> Result<()> {
-        self.write_content(image, buffer, progress)
-            .with_context(|| format!("extract {}", self.path.display()))
+        let file = reporter.file(format_args!("Extracting {:?}", self.path), Some(self.size));
+        let result = self.write_content(image, buffer, progress, &file.counter());
+        file.finish(result.is_ok());
+        result.with_context(|| format!("extract {}", self.path.display()))
     }
 
     fn write_content(
@@ -389,6 +393,7 @@ impl FileJob {
         image: &impl Image,
         buffer: &mut [u8],
         progress: &crate::progress::Counter,
+        file_progress: &crate::progress::Counter,
     ) -> Result<()> {
         let mut out = File::create_new(&self.path)?;
         let mut offset = 0;
@@ -399,6 +404,7 @@ impl FileJob {
             out.write_all(bytes)?;
             offset += count as u64;
             progress.advance(count as u64);
+            file_progress.advance(count as u64);
         }
         #[cfg(unix)]
         if self.executable {

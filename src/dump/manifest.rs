@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     files,
-    progress::{self, Counter, Unit},
+    progress::{self, Counter, Reporter, Unit},
 };
 
 const FILES: &str = "all_files.txt";
@@ -67,10 +67,11 @@ pub(super) fn write(
         .map_or(1, NonZeroUsize::get)
         .min(entries.iter().filter(|entry| entry.regular).count());
     let progress = progress::count("Calculating SHA-256", Unit::Bytes, None);
+    let reporter = progress::reporter();
     let hash = |buffer: &mut Vec<u8>, entry: &mut Entry| -> Result<()> {
         if entry.regular {
             entry.digest = Some(
-                hash_file(&root.join(&entry.path), buffer, &progress)
+                hash_file(root, &entry.path, buffer, &progress, &reporter)
                     .with_context(|| format!("hash {:?}", entry.path))?,
             );
         }
@@ -116,21 +117,39 @@ pub(super) fn write(
     listing.flush()?;
     checksums.flush()?;
     if directory != root {
-        eprintln!("File manifests written to {}", directory.display());
+        progress::message(format_args!(
+            "File manifests written to {}",
+            directory.display()
+        ));
     }
     Ok(())
 }
 
-fn hash_file(path: &Path, buffer: &mut [u8], progress: &Counter) -> Result<[u8; 32]> {
-    let mut input = files::open(path)?;
+fn hash_file(
+    root: &Path,
+    path: &str,
+    buffer: &mut [u8],
+    progress: &Counter,
+    reporter: &Reporter,
+) -> Result<[u8; 32]> {
+    let mut input = files::open(&root.join(path))?;
+    let size = if reporter.interactive() {
+        input.metadata().ok().map(|metadata| metadata.len())
+    } else {
+        None
+    };
+    let file = reporter.file(format_args!("Hashing {path:?}"), size);
+    let current = file.counter();
     let mut digest = Sha256::new();
     loop {
         let size = input.read(buffer)?;
         if size == 0 {
+            file.finish(true);
             return Ok(digest.finalize().into());
         }
         digest.update(&buffer[..size]);
         progress.advance(size as u64);
+        current.advance(size as u64);
     }
 }
 

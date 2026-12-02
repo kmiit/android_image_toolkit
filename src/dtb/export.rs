@@ -23,14 +23,17 @@ pub(super) fn named_entries(image: &Path, directory: &Path) -> Result<()> {
         bytes.clear();
         let input = if table { image } else { &raw };
         if let Err(error) = super::extract(input, table.then_some(index), &mut bytes, false) {
-            eprintln!("ait: decode {} entry {index}: {error:#}", image.display());
+            progress::message(format_args!(
+                "ait: decode {} entry {index}: {error:#}",
+                image.display()
+            ));
             continue;
         }
         let Some(tree) = fdt_bytes(&bytes) else {
-            eprintln!(
+            progress::message(format_args!(
                 "ait: {} entry {index} has an invalid DTB header",
                 image.display()
-            );
+            ));
             continue;
         };
 
@@ -111,7 +114,10 @@ fn write_tree(directory: &Path, index: u64, tree: &[u8]) -> Result<()> {
     fs::create_dir_all(&sources)?;
     let source = sources.join(format!("{name}.dts"));
     if let Err(error) = super::fdt::decompile_quiet(&binary, &source) {
-        eprintln!("ait: decompile {}: {error:#}", binary.display());
+        progress::message(format_args!(
+            "ait: decompile {}: {error:#}",
+            binary.display()
+        ));
     }
     Ok(())
 }

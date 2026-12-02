@@ -99,11 +99,17 @@ fn run() -> anyhow::Result<()> {
         return execute(cli.tool);
     }
     let (tool, matches) = matches.subcommand().expect("CLI requires a tool");
-    let label = match matches.subcommand_name() {
+    let command = matches.subcommand_name();
+    let label = match command {
         Some(command) => format!("{tool} {command}"),
         None => tool.to_owned(),
     };
-    ait::progress::run(&label, || execute(cli.tool))
+    let operation = || execute(cli.tool);
+    if tool == "avbctl" || matches!(command, Some("info" | "list" | "verify")) {
+        ait::progress::run_plain(&label, operation)
+    } else {
+        ait::progress::run(&label, operation)
+    }
 }
 
 fn execute(tool: Tool) -> anyhow::Result<()> {

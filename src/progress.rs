@@ -1,7 +1,7 @@
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    fmt::{Display, Write as _},
+    fmt::{self, Display, Write as _},
     io::{self, BufRead, IsTerminal, Read, Seek, SeekFrom, Write},
     sync::{
         Arc, Mutex,
@@ -11,6 +11,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+mod terminal;
 
 thread_local! {
     static CURRENT: RefCell<Context> = const { RefCell::new(Context {
@@ -31,9 +33,17 @@ pub struct Reporter {
 }
 
 struct Report {
-    active: Mutex<BTreeMap<u64, Arc<Step>>>,
+    state: Mutex<State>,
     next_id: AtomicU64,
     events: mpsc::Sender<Event>,
+    interactive: bool,
+}
+
+#[derive(Default)]
+struct State {
+    active: BTreeMap<u64, Arc<Step>>,
+    started: u64,
+    finished: u64,
 }
 
 struct Step {
@@ -41,10 +51,26 @@ struct Step {
     started: Instant,
     description: String,
     counter: Counter,
+    kind: StepKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepKind {
+    Stage,
+    QueuedStage,
+    Summary,
+    File,
+}
+
+impl StepKind {
+    fn is_counted(self) -> bool {
+        matches!(self, Self::Stage | Self::QueuedStage)
+    }
 }
 
 enum Event {
     Finished(Arc<Step>, Duration, &'static str),
+    Message(String),
     Stop,
 }
 
@@ -70,16 +96,31 @@ const UNKNOWN: u64 = u64::MAX;
 
 /// Run a CLI command with progress on stderr.
 pub fn run<T, E>(command: &str, operation: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    run_with_terminal(command, terminal::Terminal::open(), operation)
+}
+
+/// Use line-based reporting when the command also streams human-readable stdout.
+pub fn run_plain<T, E>(command: &str, operation: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    run_with_terminal(command, None, operation)
+}
+
+fn run_with_terminal<T, E>(
+    command: &str,
+    terminal: Option<terminal::Terminal>,
+    operation: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
     let started = Instant::now();
     let (events, receiver) = mpsc::channel();
     let report = Arc::new(Report {
-        active: Mutex::new(BTreeMap::new()),
+        state: Mutex::new(State::default()),
         next_id: AtomicU64::new(0),
         events,
+        interactive: terminal.is_some(),
     });
     thread::scope(|scope| {
-        let worker = thread::Builder::new()
-            .spawn_scoped(scope, || report.display(receiver, command, started));
+        let worker = thread::Builder::new().spawn_scoped(scope, || {
+            report.display(receiver, command, started, terminal)
+        });
 
         let stop = Stop(&report.events);
         let result = with_context(
@@ -96,7 +137,15 @@ pub fn run<T, E>(command: &str, operation: impl FnOnce() -> Result<T, E>) -> Res
         }
         let outcome = outcome(result.is_ok());
         let time = elapsed(duration);
-        line(format_args!("[{time}] {command} {outcome}"));
+        if report.interactive {
+            let state = report.state.lock().unwrap();
+            line(format_args!(
+                "[{time}] {command} {outcome}  [{}/{} steps]",
+                state.finished, state.started
+            ));
+        } else {
+            line(format_args!("[{time}] {command} {outcome}"));
+        }
         result
     })
 }
@@ -110,39 +159,97 @@ impl Drop for Stop<'_> {
 }
 
 impl Report {
-    fn display(&self, events: mpsc::Receiver<Event>, command: &str, started: Instant) {
-        let interval = Duration::from_secs(if io::stderr().is_terminal() { 1 } else { 5 });
+    fn display(
+        &self,
+        events: mpsc::Receiver<Event>,
+        command: &str,
+        started: Instant,
+        mut terminal: Option<terminal::Terminal>,
+    ) {
+        let interval = if terminal.is_some() {
+            Duration::from_millis(150)
+        } else {
+            Duration::from_secs(if io::stderr().is_terminal() { 1 } else { 5 })
+        };
         let mut next = Instant::now() + interval;
+        let mut log = String::new();
         loop {
             match events.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                Ok(Event::Finished(step, duration, outcome)) => step.display(duration, outcome),
+                Ok(Event::Finished(step, duration, outcome)) => {
+                    let _ = writeln!(log, "{}", step.line(duration, outcome));
+                }
+                Ok(Event::Message(message)) => {
+                    let _ = writeln!(log, "{message}");
+                }
                 Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            if terminal.is_none() && !log.is_empty() {
+                output(&log);
+                log.clear();
+            }
             if Instant::now() >= next {
-                let active: Vec<_> = self.active.lock().unwrap().values().cloned().collect();
-                if active.is_empty() {
+                let (done, discovered, active) = {
+                    let state = self.state.lock().unwrap();
+                    (
+                        state.finished,
+                        state.started,
+                        state
+                            .active
+                            .values()
+                            .filter(|step| !self.interactive || step.is_running())
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                    )
+                };
+                if let Some(terminal) = &mut terminal {
+                    let status = format!(
+                        "[{done}/{discovered} steps] [{}] {command}",
+                        elapsed(started.elapsed())
+                    );
+                    terminal.render(&log, &status, &active);
+                    log.clear();
+                } else if active.is_empty() {
                     let time = elapsed(started.elapsed());
                     line(format_args!("[{time}] {command}"));
-                }
-                for step in active {
-                    step.display(step.started.elapsed(), "");
+                } else {
+                    for step in active {
+                        line(step.line(step.started.elapsed(), ""));
+                    }
                 }
                 next = Instant::now() + interval;
             }
+        }
+        if let Some(terminal) = &mut terminal {
+            terminal.finish(&log);
+        } else {
+            output(&log);
         }
     }
 }
 
 impl Step {
-    fn display(&self, duration: Duration, outcome: &str) {
+    fn is_running(&self) -> bool {
+        self.kind != StepKind::QueuedStage || self.counter.completed() != 0
+    }
+
+    fn line<'a>(&'a self, duration: Duration, outcome: &'a str) -> impl Display + 'a {
         let time = elapsed(duration);
         let progress = self.counter.display();
         let description = &self.description;
         let separator = if outcome.is_empty() { "" } else { " " };
-        line(format_args!(
-            "[{time}] {description}{separator}{outcome}{progress}"
-        ));
+        std::fmt::from_fn(move |f| {
+            write!(f, "[{time}] {description}{separator}{outcome}{progress}")
+        })
+    }
+
+    fn status(&self) -> (String, &str, String) {
+        let time = elapsed(self.started.elapsed());
+        (
+            format!("  [{time}] "),
+            &self.description,
+            self.counter.display(),
+        )
     }
 }
 
@@ -200,24 +307,58 @@ pub fn reporter() -> Reporter {
     CURRENT.with_borrow(|context| context.reporter.clone())
 }
 
+/// Print a diagnostic without displacing the interactive progress display.
+pub fn message(message: fmt::Arguments<'_>) {
+    if let Some(report) = reporter().report {
+        if let Err(error) = report.events.send(Event::Message(message.to_string()))
+            && let Event::Message(message) = error.0
+        {
+            line(format_args!("{message}"));
+        }
+    } else {
+        line(message);
+    }
+}
+
 impl Reporter {
     pub fn enabled(&self) -> bool {
         self.report.is_some()
     }
 
     pub fn count(&self, description: impl Display, unit: Unit, total: Option<u64>) -> RunningStep {
-        self.start(description, Some((unit, total)), true)
+        self.start(description, Some((unit, total)), StepKind::Stage)
+    }
+
+    pub fn queued(&self, description: impl Display, total: u64) -> RunningStep {
+        self.start(
+            description,
+            Some((Unit::Bytes, Some(total))),
+            StepKind::QueuedStage,
+        )
     }
 
     pub fn summary(&self, description: impl Display) -> RunningStep {
-        self.start(description, None, false)
+        self.start(description, None, StepKind::Summary)
+    }
+
+    pub fn interactive(&self) -> bool {
+        self.report
+            .as_ref()
+            .is_some_and(|report| report.interactive)
+    }
+
+    pub fn file(&self, description: impl Display, size: Option<u64>) -> RunningStep {
+        if !self.interactive() {
+            return RunningStep(None);
+        }
+        self.start(description, Some((Unit::Bytes, size)), StepKind::File)
     }
 
     fn start(
         &self,
         description: impl Display,
         count: Option<(Unit, Option<u64>)>,
-        live: bool,
+        kind: StepKind,
     ) -> RunningStep {
         let Some(report) = &self.report else {
             return RunningStep(None);
@@ -230,6 +371,7 @@ impl Reporter {
             })
         }));
         let description = match &self.prefix {
+            _ if kind == StepKind::File => description.to_string(),
             Some(prefix) => format!("{prefix} / {description}"),
             None => description.to_string(),
         };
@@ -238,9 +380,14 @@ impl Reporter {
             started: Instant::now(),
             description,
             counter,
+            kind,
         });
-        if live {
-            report.active.lock().unwrap().insert(step.id, step.clone());
+        if kind != StepKind::Summary {
+            let mut state = report.state.lock().unwrap();
+            if kind.is_counted() {
+                state.started += 1;
+            }
+            state.active.insert(step.id, step.clone());
         }
         RunningStep(Some((report.clone(), step)))
     }
@@ -260,8 +407,16 @@ impl RunningStep {
     fn close(&mut self, outcome: &'static str) {
         if let Some((report, step)) = self.0.take() {
             let duration = step.started.elapsed();
-            report.active.lock().unwrap().remove(&step.id);
-            let _ = report.events.send(Event::Finished(step, duration, outcome));
+            {
+                let mut state = report.state.lock().unwrap();
+                state.active.remove(&step.id);
+                if step.kind.is_counted() && outcome == "finished" {
+                    state.finished += 1;
+                }
+            }
+            if step.kind != StepKind::File {
+                let _ = report.events.send(Event::Finished(step, duration, outcome));
+            }
         }
     }
 }
@@ -285,12 +440,18 @@ pub fn count(description: impl Display, unit: Unit, total: Option<u64>) -> Count
 fn update(description: impl Display, count: Option<(Unit, Option<u64>)>) -> Counter {
     CURRENT.with_borrow_mut(|context| {
         context.current.close("finished");
-        context.current = context.reporter.start(description, count, true);
+        context.current = context.reporter.start(description, count, StepKind::Stage);
         context.current.counter()
     })
 }
 
 impl Counter {
+    fn completed(&self) -> u64 {
+        self.0
+            .as_ref()
+            .map_or(0, |count| count.completed.load(Relaxed))
+    }
+
     pub fn advance(&self, amount: u64) {
         self.advance_and_get(amount);
     }
@@ -414,8 +575,14 @@ impl<T: Seek> Seek for Meter<'_, T> {
     }
 }
 
-fn line(arguments: std::fmt::Arguments<'_>) {
+fn line(arguments: impl Display) {
     let _ = writeln!(io::stderr().lock(), "{arguments}");
+}
+
+fn output(text: &str) {
+    if !text.is_empty() {
+        let _ = io::stderr().lock().write_all(text.as_bytes());
+    }
 }
 
 fn elapsed(duration: Duration) -> String {

@@ -253,11 +253,7 @@ struct PartitionSteps {
 impl PartitionProgress {
     fn start(reporter: &Reporter, name: &str, write_bytes: u64, verify: bool) -> Self {
         let overall = reporter.summary(format_args!("Extracting OTA partition {name}"));
-        let step = reporter.count(
-            format_args!("Writing OTA partition {name}"),
-            Unit::Bytes,
-            Some(write_bytes),
-        );
+        let step = reporter.queued(format_args!("Writing OTA partition {name}"), write_bytes);
         let writing = step.counter();
         let job = Self {
             writing,
