@@ -50,6 +50,7 @@ struct Step {
     id: u64,
     started: Instant,
     description: String,
+    label_start: usize,
     counter: Counter,
     kind: StepKind,
 }
@@ -203,11 +204,11 @@ impl Report {
                     )
                 };
                 if let Some(terminal) = &mut terminal {
-                    let status = format!(
-                        "[{done}/{discovered} steps] [{}] {command}",
+                    let totals = format!(
+                        "[{done}/{discovered} steps] [{}]",
                         elapsed(started.elapsed())
                     );
-                    terminal.render(&log, &status, &active);
+                    terminal.render(&log, &totals, command, &active);
                     log.clear();
                 } else if active.is_empty() {
                     let time = elapsed(started.elapsed());
@@ -250,6 +251,10 @@ impl Step {
             &self.description,
             self.counter.display(),
         )
+    }
+
+    fn label(&self) -> &str {
+        &self.description[self.label_start..]
     }
 }
 
@@ -370,15 +375,18 @@ impl Reporter {
                 unit,
             })
         }));
-        let description = match &self.prefix {
-            _ if kind == StepKind::File => description.to_string(),
-            Some(prefix) => format!("{prefix} / {description}"),
-            None => description.to_string(),
+        let (description, label_start) = match &self.prefix {
+            Some(prefix) if kind != StepKind::File => (
+                format!("{prefix} / {description}"),
+                prefix.len() + " / ".len(),
+            ),
+            _ => (description.to_string(), 0),
         };
         let step = Arc::new(Step {
             id: report.next_id.fetch_add(1, Relaxed),
             started: Instant::now(),
             description,
+            label_start,
             counter,
             kind,
         });

@@ -11,7 +11,7 @@ use md5::{Digest, Md5};
 use crate::{
     compression::ZSTD_MAGIC,
     files,
-    progress::{self, Unit},
+    progress::{self, Counter, Unit},
 };
 
 pub(super) enum Format {
@@ -180,7 +180,8 @@ fn zip(input: &Path, output: &Path) -> Result<()> {
         } else {
             // ZIP symlink bodies already contain the target path.
             let mut file = create_file(&path)?;
-            let size = io::copy(&mut entry, &mut progress.track(&mut file))?;
+            let expected = entry.size();
+            let size = copy_entry(&mut entry, &mut file, &name, expected, &progress)?;
             ensure!(
                 size == entry.size(),
                 "incorrect ZIP entry size for {name:?}"
@@ -207,11 +208,12 @@ fn seven_zip(input: &Path, output: &Path) -> Result<()> {
             "unsupported 7z anti-item {:?}",
             entry.name
         );
-        let path = output.join(relative(Path::new(&entry.name))?);
+        let name = Path::new(&entry.name);
+        let path = output.join(relative(name)?);
         if entry.is_directory {
             fs::create_dir_all(&path)?;
         } else {
-            let size = io::copy(data, &mut progress.track(create_file(&path)?))?;
+            let size = copy_entry(data, &mut create_file(&path)?, name, entry.size, &progress)?;
             ensure!(
                 size == entry.size,
                 "incorrect 7z entry size for {:?}",
@@ -235,7 +237,8 @@ fn tar(input: impl Read, output: &Path) -> Result<()> {
     let mut links = Vec::new();
     for entry in archive.entries()? {
         let mut entry = entry?;
-        let path = output.join(relative(&entry.path()?)?);
+        let name = relative(&entry.path()?)?;
+        let path = output.join(&name);
         let kind = entry.header().entry_type();
         if kind.is_dir() {
             fs::create_dir_all(&path)?;
@@ -249,7 +252,8 @@ fn tar(input: impl Read, output: &Path) -> Result<()> {
             links.push((path, output.join(relative(&target)?)));
         } else if kind.is_file() || kind.is_contiguous() || kind.is_gnu_sparse() {
             let mut output = create_file(&path)?;
-            let size = io::copy(&mut entry, &mut progress.track(&mut output))?;
+            let expected = entry.size();
+            let size = copy_entry(&mut entry, &mut output, &name, expected, &progress)?;
             ensure!(
                 size == entry.size(),
                 "truncated TAR entry {}",
@@ -284,6 +288,21 @@ fn tar(input: impl Read, output: &Path) -> Result<()> {
         links = pending;
     }
     Ok(())
+}
+
+fn copy_entry(
+    input: &mut (impl Read + ?Sized),
+    output: &mut File,
+    name: &Path,
+    expected: u64,
+    progress: &Counter,
+) -> io::Result<u64> {
+    let step = progress::reporter().file(format_args!("Extracting {name:?}"), Some(expected));
+    let current = step.counter();
+    let output = progress.track(output);
+    let result = io::copy(input, &mut current.track(output));
+    step.finish(result.as_ref().is_ok_and(|&size| size == expected));
+    result
 }
 
 fn relative(path: &Path) -> Result<PathBuf> {

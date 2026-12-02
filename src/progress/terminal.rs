@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use super::Step;
+use super::{Step, StepKind};
 
 pub(super) struct Terminal {
     drawn: usize,
@@ -27,37 +27,16 @@ impl Terminal {
         })
     }
 
-    pub(super) fn render(&mut self, log: &str, status: &str, active: &[Arc<Step>]) {
+    pub(super) fn render(&mut self, log: &str, totals: &str, command: &str, active: &[Arc<Step>]) {
         let (columns, rows) = dimensions().unwrap_or((80, 24));
         let width = columns.saturating_sub(1);
         let mut frame = self.clear();
         frame.push_str(log);
-        if width < 2 || rows < 2 {
+        if width < 2 {
             flush(&frame);
             return;
         }
-        let visible = active.len().min(rows - 2);
-        let hidden = active.len() - visible;
-
-        frame.push_str(&fit(status, width));
-        for step in active.iter().take(visible) {
-            let (time, description, progress) = step.status();
-            let available = width.saturating_sub(cells(&time) + cells(&progress));
-            let label = abbreviate(description, available);
-            let _ = write!(
-                frame,
-                "\n\r{}",
-                fit(&format!("{time}{label}{progress}"), width)
-            );
-        }
-        if hidden != 0 {
-            let _ = write!(
-                frame,
-                "\n\r{}",
-                fit(&format!("  ... {hidden} more active"), width)
-            );
-        }
-        self.drawn = 1 + visible + usize::from(hidden != 0);
+        self.drawn = append_status(&mut frame, totals, command, active, width, rows);
         flush(&frame);
     }
 
@@ -74,6 +53,47 @@ impl Terminal {
             rows => format!("\r\x1b[{}A\x1b[J", rows - 1),
         }
     }
+}
+
+fn append_status(
+    frame: &mut String,
+    totals: &str,
+    command: &str,
+    active: &[Arc<Step>],
+    width: usize,
+    rows: usize,
+) -> usize {
+    let capacity = rows.saturating_sub(1);
+    let show_overflow = active.len() > capacity && capacity > 1;
+    let visible = active.len().min(capacity - usize::from(show_overflow));
+    for step in active.iter().take(visible) {
+        let (time, description, progress) = step.status();
+        let available = width.saturating_sub(cells(&time) + cells(&progress));
+        let label = abbreviate(description, available);
+        let _ = write!(
+            frame,
+            "{}\n\r",
+            fit(&format!("{time}{label}{progress}"), width)
+        );
+    }
+    if show_overflow {
+        let hidden = active.len() - visible;
+        let _ = write!(
+            frame,
+            "{}\n\r",
+            fit(&format!("  ... {hidden} more active"), width)
+        );
+    }
+
+    let current = active
+        .iter()
+        .rfind(|step| step.kind == StepKind::File)
+        .or_else(|| active.last())
+        .map_or(command, |step| step.label());
+    let available = width.saturating_sub(cells(totals) + 1);
+    let label = abbreviate(current, available);
+    frame.push_str(&fit(&format!("{totals} {label}"), width));
+    1 + visible + usize::from(show_overflow)
 }
 
 impl Drop for Terminal {
@@ -209,7 +229,11 @@ fn dimensions() -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{abbreviate, cells, fit};
+    use std::time::Instant;
+
+    use super::{abbreviate, append_status, cells, fit};
+    use crate::progress::{Counter, Step, StepKind};
+    use std::sync::Arc;
 
     #[test]
     fn active_labels_fit_and_keep_the_filename_suffix() {
@@ -217,5 +241,39 @@ mod tests {
         assert!(cells(&label) <= 20);
         assert!(label.ends_with("文件名.img"), "{label:?}");
         assert_eq!(fit("part\n\x1b[2J", 7), "part??[");
+    }
+
+    #[test]
+    fn totals_and_current_file_stay_on_the_last_line() {
+        let step = |id, description: &str, kind| {
+            Arc::new(Step {
+                id,
+                started: Instant::now(),
+                description: description.to_owned(),
+                label_start: 0,
+                counter: Counter::default(),
+                kind,
+            })
+        };
+        let active = [
+            step(0, "Extracting system.img", StepKind::File),
+            step(1, "Preparing metadata", StepKind::Stage),
+        ];
+        let mut frame = String::from("Previous stage finished\n");
+        let totals = "[2/4 steps] [1.50s]";
+        assert_eq!(
+            append_status(&mut frame, totals, "dump", &active, 80, 24),
+            3
+        );
+        assert!(frame.ends_with("[2/4 steps] [1.50s] Extracting system.img"));
+        assert!(
+            frame
+                .lines()
+                .any(|line| line.ends_with("Preparing metadata"))
+        );
+
+        frame.clear();
+        assert_eq!(append_status(&mut frame, totals, "dump", &active, 80, 1), 1);
+        assert_eq!(frame, "[2/4 steps] [1.50s] Extracting system.img");
     }
 }
