@@ -69,6 +69,105 @@ fn dump_extracts_all_partitions_and_files_from_deflated_ota() {
             ("app.apk", &apk),
         ],
     );
+    let listed = run(root, &["list", "ota.zip"]);
+    assert!(listed.status.success(), "{listed:?}");
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(listed.lines().any(|line| line == "system:/etc/build.prop"));
+    assert!(!listed.contains("vendor:"));
+    succeeds(
+        root,
+        &[
+            "extract-file",
+            "payload.bin",
+            "system:/etc/build.prop",
+            "one.prop",
+        ],
+    );
+    succeeds(
+        root,
+        &[
+            "extract-file",
+            "ota.zip",
+            "/etc/build.prop",
+            "from-zip.prop",
+            "-p",
+            "system",
+        ],
+    );
+    for name in ["one.prop", "from-zip.prop"] {
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"ro.test=image\n");
+    }
+    succeeds(
+        root,
+        &[
+            "payload",
+            "pack",
+            "incremental.bin",
+            "-p",
+            "system=system.img",
+            "--source-dir",
+            ".",
+        ],
+    );
+    let missing_source = run(root, &["list", "incremental.bin"]);
+    assert!(!missing_source.status.success());
+    succeeds(
+        root,
+        &[
+            "extract-file",
+            "incremental.bin",
+            "system:/etc/build.prop",
+            "delta.prop",
+            "--source-dir",
+            ".",
+        ],
+    );
+    assert_eq!(
+        fs::read(root.join("delta.prop")).unwrap(),
+        b"ro.test=image\n"
+    );
+    let ambiguous = run(
+        root,
+        &[
+            "extract-file",
+            "payload.bin",
+            "/etc/build.prop",
+            "ambiguous",
+        ],
+    );
+    assert!(!ambiguous.status.success() && !root.join("ambiguous").exists());
+
+    #[cfg(feature = "super")]
+    for (variant, extra) in [("raw", vec![]), ("sparse", vec!["--sparse"])] {
+        let name = format!("{variant}-super.img");
+        let mut pack = vec![
+            "super",
+            "pack",
+            &name,
+            "--device-size",
+            "33554432",
+            "-p",
+            "system_a=system.img",
+            "-p",
+            "vendor_a=vendor.img",
+        ];
+        pack.extend(extra);
+        succeeds(root, &pack);
+        let listed = run(root, &["list", &name, "--slot", "1", "-p", "system_a"]);
+        assert!(listed.status.success(), "{listed:?}");
+        assert!(
+            String::from_utf8(listed.stdout)
+                .unwrap()
+                .lines()
+                .any(|line| line == "system_a:/etc/build.prop")
+        );
+        let output = format!("{variant}.prop");
+        succeeds(
+            root,
+            &["extract-file", &name, "system_a:/etc/build.prop", &output],
+        );
+        assert_eq!(fs::read(root.join(output)).unwrap(), b"ro.test=image\n");
+    }
     let dumped = run(
         root,
         &["dump", "ota.zip", "out", "--threads", "2", "--portable"],

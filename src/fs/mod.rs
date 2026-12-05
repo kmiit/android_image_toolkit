@@ -8,6 +8,9 @@ pub mod ext4;
 /// Unpack and pack CPIO ramdisk archives.
 pub mod ramdisk;
 
+#[cfg(any(feature = "erofs", feature = "ext4"))]
+/// List and selectively extract files from filesystem images and partition containers.
+pub mod contents;
 mod metadata_policy;
 #[cfg(any(feature = "erofs", feature = "ext4"))]
 mod workspace;

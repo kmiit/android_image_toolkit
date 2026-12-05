@@ -78,6 +78,48 @@ fn round_trip(tool: &str, pack_args: &[&str]) {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ait"))
+            .current_dir(path)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let listing = cli(&["list", "built.img"]);
+    assert!(listing.status.success(), "{listing:?}");
+    let paths = String::from_utf8(listing.stdout).unwrap();
+    for entry in ["/alias", "/app", "/hard", "/odd [name]#*"] {
+        assert!(paths.lines().any(|path| path == entry));
+    }
+    let extracted = cli(&["extract-file", "built.img", "/hard", "one"]);
+    assert!(extracted.status.success(), "{extracted:?}");
+    assert_eq!(fs::read(path.join("one")).unwrap(), data);
+    for (name, output) in [
+        ("/alias", "link"),
+        ("/..", "unsafe"),
+        ("/missing", "miss"),
+        ("/app", "one"),
+    ] {
+        assert!(
+            !cli(&["extract-file", "built.img", name, output])
+                .status
+                .success()
+        );
+        assert_eq!(path.join(output).exists(), output == "one");
+    }
+    assert_eq!(fs::read(path.join("one")).unwrap(), data);
+
+    #[cfg(feature = "sparse")]
+    {
+        let sparse = cli(&["sparse", "from-raw", "built.img", "image.simg"]);
+        assert!(sparse.status.success(), "{sparse:?}");
+        let listing = cli(&["list", "image.simg"]);
+        assert!(listing.status.success(), "{listing:?}");
+        assert_eq!(listing.stdout, paths.as_bytes());
+        let extracted = cli(&["extract-file", "image.simg", "/app", "sparse-file"]);
+        assert!(extracted.status.success(), "{extracted:?}");
+        assert_eq!(fs::read(path.join("sparse-file")).unwrap(), data);
+    }
     let result: Value =
         serde_json::from_slice(&fs::read(path.join("result/metadata.json")).unwrap()).unwrap();
     let config_path = path.join("result/fs_config");

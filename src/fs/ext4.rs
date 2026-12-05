@@ -74,8 +74,11 @@ fn open(path: &Path) -> Result<Filesystem> {
         path.metadata()?.is_file(),
         "ext4 input must be a regular raw image file"
     );
-    let image =
-        Filesystem::mount(Arc::new(FileDevice::open_path(path)?)).context("open ext4 image")?;
+    mount(Arc::new(FileDevice::open_path(path)?))
+}
+
+pub(super) fn mount(device: Arc<dyn BlockDevice>) -> Result<Filesystem> {
+    let image = Filesystem::mount(device).context("open ext4 image")?;
     ensure!(
         image.sb.feature_incompat & Incompat::RECOVER.bits() == 0,
         "ext4 journal needs recovery; run a filesystem check on a copy before unpacking"
@@ -124,6 +127,11 @@ fn unpack_workspace(
 impl Image for Filesystem {
     fn root(&self) -> u64 {
         ROOT_INODE.into()
+    }
+
+    fn kind_size(&self, inode: u64) -> Result<(u16, u64)> {
+        let (inode, _) = self.read_inode_verified(u32::try_from(inode)?)?;
+        Ok((inode.mode & 0o170000, inode.size))
     }
 
     fn stat(&self, inode: u64) -> Result<Stat> {

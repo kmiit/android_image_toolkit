@@ -310,7 +310,7 @@ impl PartitionProgress {
     }
 }
 
-fn open(input: &Path) -> Result<Payload> {
+pub(crate) fn open(input: &Path) -> Result<Payload> {
     progress::stage(format_args!("Opening Android OTA payload {input:?}"));
     if let Some(url) = input
         .to_str()

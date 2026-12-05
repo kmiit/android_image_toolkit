@@ -75,6 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `super` | `super` | 检查、提取和打包单块设备的 raw 或 sparse super 镜像 |
 | `sdat` | `sdat` | 在 raw 镜像与全量块级 OTA 的 transfer list 和 new.dat 之间转换 |
 | `ext4`、`erofs` | `ext4`、`erofs` | 解包和打包 raw 文件系统镜像，支持 Android 文件元数据 |
+| `ext4` 或 `erofs` | `list`、`extract-file` | 查看已启用的文件系统，并按路径提取普通文件 |
 
 ## 常用操作
 
@@ -101,6 +102,21 @@ ext4、EROFS 和 ramdisk 的文件直接写在各自的 dump 目录下，例如 
 `unpack` 解开线刷包的归档目录和镜像。`dump` 还会提取其中的分区和文件。两者都直接流式读取 gzip TAR（`.tgz`、`.tar.gz`）和 Zstd TAR（`.tzst`、`.tar.zst`、`.tar.zstd`）。
 
 目录输入保留各镜像的相对路径。输出目录也可以放在输入目录内，例如 `ait dump images images/out`。
+
+### 查看镜像文件列表和提取指定文件
+
+```sh
+ait list system.img
+ait list ota.zip --partition system,vendor
+ait list super.img --slot 0
+ait extract-file system.img /etc/build.prop ./build.prop
+ait extract-file payload.bin vendor:/etc/vintf/manifest.xml ./manifest.xml
+ait extract-file super.img /etc/build.prop ./build.prop --partition system_a
+```
+
+`list` 每行输出一个路径，目录以 `/` 结尾。容器中的路径使用 `分区:/路径`，省略 `--partition` 时列出所有受支持分区的文件。列表中的换行、反斜杠和非 UTF-8 字节以转义形式显示，可原样作为 `extract-file` 的路径参数。提取支持普通文件，包括硬链接所引用的内容。
+
+支持 raw 或 Android sparse 的 ext4 和 EROFS，以及 OTA payload、OTA ZIP 和单块设备 super 里的这些文件系统。payload 按需重建所读的数据块。增量包可加 `--source-dir`，super 可加 `--slot`。需要校验整个 payload 分区时使用 `payload extract`。
 
 ### 提取指定分区
 

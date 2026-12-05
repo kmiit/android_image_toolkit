@@ -24,6 +24,8 @@ pub fn open(path: &Path) -> Result<File> {
     feature = "boot",
     feature = "compression",
     feature = "dtb",
+    feature = "erofs",
+    feature = "ext4",
     feature = "payload-pack",
     feature = "sdat",
     feature = "sparse"

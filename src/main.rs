@@ -37,6 +37,12 @@ struct Cli {
 enum Tool {
     /// List the tools compiled into this binary
     Tools,
+    #[cfg(any(feature = "erofs", feature = "ext4"))]
+    /// List file paths inside filesystem images, OTA payloads, or super images
+    List(ait::fs::contents::ListArgs),
+    #[cfg(any(feature = "erofs", feature = "ext4"))]
+    /// Extract one file from an image by its path
+    ExtractFile(ait::fs::contents::ExtractArgs),
     #[cfg(feature = "dump")]
     /// Automatically extract firmware and its nested images
     Dump(ait::dump::Args),
@@ -105,7 +111,7 @@ fn run() -> anyhow::Result<()> {
         None => tool.to_owned(),
     };
     let operation = || execute(cli.tool);
-    if tool == "avbctl" || matches!(command, Some("info" | "list" | "verify")) {
+    if matches!(tool, "avbctl" | "list") || matches!(command, Some("info" | "list" | "verify")) {
         ait::progress::run_plain(&label, operation)
     } else {
         ait::progress::run(&label, operation)
@@ -124,6 +130,10 @@ fn execute(tool: Tool) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        #[cfg(any(feature = "erofs", feature = "ext4"))]
+        Tool::List(args) => args.run(),
+        #[cfg(any(feature = "erofs", feature = "ext4"))]
+        Tool::ExtractFile(args) => args.run(),
         #[cfg(feature = "dump")]
         Tool::Dump(args) => args.run(),
         #[cfg(feature = "dump")]

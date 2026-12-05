@@ -132,6 +132,7 @@ pub struct Stat {
 
 pub trait Image {
     fn root(&self) -> u64;
+    fn kind_size(&self, inode: u64) -> Result<(u16, u64)>;
     fn stat(&self, inode: u64) -> Result<Stat>;
     fn children(&self, inode: u64) -> Result<Vec<(Vec<u8>, u64)>>;
     fn read(&self, inode: u64, offset: u64, buffer: &mut [u8]) -> Result<()>;
@@ -396,16 +397,10 @@ impl FileJob {
         file_progress: &crate::progress::Counter,
     ) -> Result<()> {
         let mut out = File::create_new(&self.path)?;
-        let mut offset = 0;
-        while offset < self.size {
-            let count = (self.size - offset).min(buffer.len() as u64) as usize;
-            let bytes = &mut buffer[..count];
-            image.read(self.inode, offset, bytes)?;
-            out.write_all(bytes)?;
-            offset += count as u64;
-            progress.advance(count as u64);
-            file_progress.advance(count as u64);
-        }
+        copy_file(image, self.inode, self.size, &mut out, buffer, |bytes| {
+            progress.advance(bytes);
+            file_progress.advance(bytes);
+        })?;
         #[cfg(unix)]
         if self.executable {
             use std::os::unix::fs::PermissionsExt;
@@ -413,6 +408,26 @@ impl FileJob {
         }
         Ok(())
     }
+}
+
+pub(super) fn copy_file(
+    image: &(impl Image + ?Sized),
+    inode: u64,
+    size: u64,
+    output: &mut impl Write,
+    buffer: &mut [u8],
+    mut advance: impl FnMut(u64),
+) -> Result<()> {
+    let mut offset = 0;
+    while offset < size {
+        let len = (size - offset).min(buffer.len() as u64) as usize;
+        let bytes = &mut buffer[..len];
+        image.read(inode, offset, bytes)?;
+        output.write_all(bytes)?;
+        offset += len as u64;
+        advance(len as u64);
+    }
+    Ok(())
 }
 
 fn child_name(parent: &str, child: &[u8]) -> Result<Option<String>> {

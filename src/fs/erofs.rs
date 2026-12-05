@@ -182,6 +182,11 @@ impl Image for Filesystem {
         self.superblock().root_nid.into()
     }
 
+    fn kind_size(&self, inode: u64) -> Result<(u16, u64)> {
+        let inode = self.read_inode(inode)?;
+        Ok((inode.mode & 0o170000, inode.size))
+    }
+
     fn stat(&self, inode: u64) -> Result<Stat> {
         let inode = self.read_inode(inode)?;
         Ok(Stat {

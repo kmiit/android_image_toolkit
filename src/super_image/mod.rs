@@ -14,16 +14,17 @@ use liblp::{
     LpMetadata, LpMetadataExtent, LpMetadataGeometry, LpMetadataPartition, get_total_metadata_size,
     read_logical_partition_geometry, read_metadata, read_metadata_from_reader,
 };
-use lp_sparse::{
-    CHUNK_HEADER_SIZE, SparseChunk, SparseReader, is_sparse_image, read_sparse_header,
-};
+use lp_sparse::{SparseChunk, is_sparse_image};
 use rayon::prelude::*;
 
 use crate::{
+    block::open_sparse,
     files,
     progress::{self, Counter, Unit},
 };
 
+#[cfg(any(feature = "erofs", feature = "ext4"))]
+pub(crate) mod contents;
 mod pack;
 
 pub use liblp::PartitionGroup;
@@ -164,40 +165,6 @@ fn with_image(
     }
 }
 
-fn open_sparse(
-    mut input: BufReader<File>,
-    file_size: u64,
-) -> Result<SparseReader<BufReader<File>>> {
-    let header = read_sparse_header(&mut input)?;
-    ensure!(
-        u64::from(header.total_chunks.get()) <= file_size / CHUNK_HEADER_SIZE as u64,
-        "sparse chunk table exceeds input size"
-    );
-    let mut sparse = SparseReader::open(input)?;
-    ensure!(
-        sparse.chunks().iter().all(|chunk| match chunk {
-            SparseChunk::Raw {
-                data_offset,
-                byte_len,
-                ..
-            } => data_offset
-                .checked_add(*byte_len)
-                .is_some_and(|end| end <= file_size),
-            _ => true,
-        }),
-        "truncated sparse raw chunk"
-    );
-    let expected = sparse.header_checksum();
-    if expected != 0 {
-        let actual = sparse.compute_crc32()?;
-        ensure!(
-            actual == expected,
-            "sparse header CRC32 mismatch: expected {expected:08x}, got {actual:08x}"
-        );
-    }
-    Ok(sparse)
-}
-
 fn full_metadata(input: &mut (impl Read + Seek), slot: u32, size: u64) -> Result<LpMetadata> {
     let geometry = checked_geometry(input, size)?;
     if slot < 2 {
@@ -320,15 +287,10 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn extract(
-    metadata: &LpMetadata,
-    image: &Path,
-    image_size: u64,
-    chunks: Option<&[SparseChunk]>,
-    directory: &Path,
+fn selected_partitions<'a>(
+    metadata: &'a LpMetadata,
     selection: &[String],
-    threads: Option<NonZeroUsize>,
-) -> Result<()> {
+) -> Result<Vec<&'a LpMetadataPartition>> {
     ensure!(
         metadata.block_devices.len() == 1,
         "extraction requires a super image backed by one block device"
@@ -351,7 +313,7 @@ fn extract(
     } else {
         selection.iter().map(String::as_str).collect()
     };
-    let jobs = selected
+    selected
         .into_iter()
         .map(|name| {
             partitions
@@ -359,7 +321,19 @@ fn extract(
                 .copied()
                 .with_context(|| format!("unknown logical partition {name:?}"))
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect()
+}
+
+fn extract(
+    metadata: &LpMetadata,
+    image: &Path,
+    image_size: u64,
+    chunks: Option<&[SparseChunk]>,
+    directory: &Path,
+    selection: &[String],
+    threads: Option<NonZeroUsize>,
+) -> Result<()> {
+    let jobs = selected_partitions(metadata, selection)?;
     let workers = threads
         .or_else(|| thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get)
@@ -412,6 +386,21 @@ fn extract(
     })
 }
 
+fn linear_start(extent: &LpMetadataExtent, metadata: &LpMetadata, image_size: u64) -> Result<u64> {
+    let device = &metadata.block_devices[0];
+    let start = sector_bytes(extent.target_data)?;
+    let end = start
+        .checked_add(sector_bytes(extent.num_sectors)?)
+        .context("linear extent overflow")?;
+    ensure!(
+        extent.target_source == 0
+            && extent.target_data >= device.first_logical_sector
+            && end <= image_size.min(device.size),
+        "linear extent exceeds the available block device data"
+    );
+    Ok(start)
+}
+
 fn write_partition(
     metadata: &LpMetadata,
     part: &LpMetadataPartition,
@@ -421,7 +410,6 @@ fn write_partition(
     output: &mut File,
     progress: &Counter,
 ) -> Result<()> {
-    let device = &metadata.block_devices[0];
     let mut position = 0u64;
     let mut fill_buffer = vec![0; chunks.map_or(0, |_| 64 * 1024)];
     for extent in extents(metadata, part) {
@@ -431,20 +419,14 @@ fn write_partition(
             .context("logical partition size overflow")?;
         match extent.target_type {
             LP_TARGET_TYPE_LINEAR => {
-                let start = sector_bytes(extent.target_data)?;
-                let end = start.checked_add(size).context("linear extent overflow")?;
-                ensure!(
-                    extent.target_data >= device.first_logical_sector
-                        && end <= image_size.min(device.size),
-                    "linear extent exceeds the available block device data"
-                );
+                let start = linear_start(extent, metadata, image_size)?;
                 if let Some(chunks) = chunks {
                     copy_sparse(
                         input,
                         output,
                         chunks,
                         start,
-                        end,
+                        start + size,
                         &mut fill_buffer,
                         progress,
                     )?;
