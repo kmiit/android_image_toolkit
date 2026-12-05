@@ -1,8 +1,8 @@
 use std::{
     collections::HashSet,
-    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{self, BufWriter, Write},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 #[cfg(feature = "payload")]
@@ -12,6 +12,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::{
     files,
+    input::Device,
     progress::{self, Unit},
 };
 
@@ -104,18 +105,8 @@ impl ExtractArgs {
             "choose a partition with --partition or use PARTITION:/path"
         );
         source.visit(&self.input.partition, |_, image| {
-            let mut inode = image.root();
-            let mut stat = image.kind_size(inode)?;
-            for name in &parts {
-                ensure!(stat.0 == DIR, "{:?} crosses a non-directory", self.path);
-                inode = image
-                    .children(inode)?
-                    .into_iter()
-                    .find_map(|(entry, inode)| (entry == *name).then_some(inode))
-                    .with_context(|| format!("file {:?} was not found", self.path))?;
-                stat = image.kind_size(inode)?;
-            }
-            let (kind, size) = stat;
+            let (inode, kind, size) = lookup(&*image, &parts)?
+                .with_context(|| format!("file {:?} was not found", self.path))?;
             ensure!(kind == REG, "{:?} is not a regular file", self.path);
             let progress = progress::count(
                 format_args!("Extracting {:?}", self.path),
@@ -144,63 +135,44 @@ impl Input {
     }
 
     fn open(&self) -> Result<Source> {
-        progress::stage(format_args!("Opening image {:?}", self.input));
-        #[cfg(feature = "payload")]
+        #[cfg(all(feature = "payload", not(feature = "http")))]
         if self
             .input
             .to_str()
             .is_some_and(|input| input.starts_with("http://") || input.starts_with("https://"))
         {
-            return self.payload();
+            return self.payload(crate::payload::open(&self.input)?);
         }
         #[cfg(any(feature = "sparse", feature = "super"))]
         crate::block::require_complete_sparse(&self.input)?;
-        let input = files::open(&self.input)?;
-        let size = input.metadata()?.len();
-        let mut input = BufReader::new(input);
-        let header = read_header(&mut input)?;
+        progress::stage("Opening image input");
+        let device = Device::open(&self.input)?;
+        let header = device.header(4)?;
         #[cfg(feature = "payload")]
         if header.starts_with(b"CrAU") || header.starts_with(b"PK\x03\x04") {
-            return self.payload();
+            return self.payload(
+                unpayload::Payload::from_reader(Arc::new(device))
+                    .context("open Android OTA payload")?,
+            );
         }
-        if header.starts_with(&0xed26_ff3au32.to_le_bytes()) {
-            #[cfg(any(feature = "sparse", feature = "super"))]
-            {
-                let sparse = crate::block::open_sparse(input, size)?;
-                let size = sparse.total_size();
-                return self.local(sparse, size);
-            }
-            #[cfg(not(any(feature = "sparse", feature = "super")))]
-            anyhow::bail!("Android sparse images require the sparse or super feature");
-        }
-        self.local(input, size)
-    }
-
-    fn local(&self, mut input: impl Read + Seek + Send + 'static, size: u64) -> Result<Source> {
         #[cfg(feature = "payload")]
         ensure!(
             self.source_dir.is_none(),
             "--source-dir requires an OTA payload"
         );
         #[cfg(feature = "super")]
-        if crate::super_image::contents::is_super(&read_header(&mut input)?) {
-            return Ok(Source::Super(Box::new(
-                crate::super_image::contents::Super::open(input, size, self.slot.unwrap_or(0))?,
-            )));
-        }
+        let slot = self.slot;
         #[cfg(not(feature = "super"))]
-        input.rewind()?;
-        #[cfg(feature = "super")]
-        ensure!(self.slot.is_none(), "--slot requires a super image");
-        Ok(Source::Image(Device::reader(input, size)))
+        let slot = None;
+        Source::image(device, &header, slot)
     }
 
     #[cfg(feature = "payload")]
-    fn payload(&self) -> Result<Source> {
+    fn payload(&self, payload: unpayload::Payload) -> Result<Source> {
         #[cfg(feature = "super")]
         ensure!(self.slot.is_none(), "--slot requires a super image");
         Ok(Source::Payload(
-            crate::payload::open(&self.input)?,
+            payload,
             unpayload::ImageOptions {
                 source_dir: self.source_dir.clone(),
                 ..Default::default()
@@ -218,6 +190,30 @@ enum Source {
 }
 
 impl Source {
+    fn image(device: Device, header: &[u8], slot: Option<u32>) -> Result<Self> {
+        let device = if header.starts_with(&0xed26_ff3au32.to_le_bytes()) {
+            #[cfg(any(feature = "sparse", feature = "super"))]
+            {
+                let input = std::io::BufReader::new(device.cursor());
+                let sparse = crate::block::open_sparse(input, device.size())?;
+                let size = sparse.total_size();
+                Device::reader(sparse, size)
+            }
+            #[cfg(not(any(feature = "sparse", feature = "super")))]
+            anyhow::bail!("Android sparse images require the sparse or super feature");
+        } else {
+            device
+        };
+        #[cfg(feature = "super")]
+        if crate::super_image::contents::is_super(&device.header(16 * 1024)?) {
+            return Ok(Self::Super(Box::new(
+                crate::super_image::contents::Super::open(device, slot.unwrap_or(0))?,
+            )));
+        }
+        ensure!(slot.is_none(), "--slot requires a super image");
+        Ok(Self::Image(device))
+    }
+
     fn visit(
         self,
         selection: &[String],
@@ -282,19 +278,8 @@ fn inspect_partition(
     required: bool,
     visitor: &mut Visitor<'_>,
 ) -> Result<()> {
-    let mut header = [0; 1082];
-    let len = device.size().min(header.len() as u64) as usize;
-    device.read_at(0, &mut header[..len])?;
-    #[cfg(feature = "erofs")]
-    if header.get(1024..1028) == Some(&fs_erofs::EROFS_SUPER_MAGIC_V1.to_le_bytes()) {
-        let image = fs_erofs::Filesystem::open(Arc::new(device)).context("open EROFS image")?;
-        return visitor(partition, Box::new(image));
-    }
-    #[cfg(feature = "ext4")]
-    if header.get(1080..1082) == Some(&[0x53, 0xef])
-        && matches!(header.get(1048..1052), Some([0..=6, 0, 0, 0]))
-    {
-        return visitor(partition, Box::new(super::ext4::mount(Arc::new(device))?));
+    if let Some(image) = open_filesystem(device)? {
+        return visitor(partition, image);
     }
     ensure!(
         !required,
@@ -302,6 +287,96 @@ fn inspect_partition(
         partition.unwrap_or("input")
     );
     Ok(())
+}
+
+fn open_filesystem(device: Device) -> Result<Option<Box<dyn Image>>> {
+    let mut header = [0; 1082];
+    let len = device.size().min(header.len() as u64) as usize;
+    device.read_at(0, &mut header[..len])?;
+    #[cfg(feature = "erofs")]
+    if header.get(1024..1028) == Some(&fs_erofs::EROFS_SUPER_MAGIC_V1.to_le_bytes()) {
+        let image = fs_erofs::Filesystem::open(Arc::new(device)).context("open EROFS image")?;
+        return Ok(Some(Box::new(image)));
+    }
+    #[cfg(feature = "ext4")]
+    if header.get(1080..1082) == Some(&[0x53, 0xef])
+        && matches!(header.get(1048..1052), Some([0..=6, 0, 0, 0]))
+    {
+        return Ok(Some(Box::new(super::ext4::mount(Arc::new(device))?)));
+    }
+    Ok(None)
+}
+
+#[cfg(feature = "meta")]
+pub(crate) fn visit_build_properties(
+    device: Device,
+    slot: Option<u32>,
+    mut visit: impl FnMut(Option<&str>, Vec<u8>) -> Result<()>,
+) -> Result<()> {
+    let header = device.header(4)?;
+    match Source::image(device, &header, slot)? {
+        Source::Image(device) => {
+            for props in build_properties(device)? {
+                visit(None, props)?;
+            }
+        }
+        #[cfg(feature = "super")]
+        Source::Super(image) => image.visit(&[], |name, device| {
+            if crate::meta::property_partition(name).is_some() {
+                for props in build_properties(device)? {
+                    visit(Some(name), props)?;
+                }
+            }
+            Ok(())
+        })?,
+        #[cfg(feature = "payload")]
+        Source::Payload(..) => unreachable!("image sources do not contain a payload"),
+    }
+    Ok(())
+}
+
+#[cfg(feature = "meta")]
+pub(crate) fn build_properties(device: Device) -> Result<Vec<Vec<u8>>> {
+    let Some(image) = open_filesystem(device)? else {
+        return Ok(Vec::new());
+    };
+    let mut properties = Vec::new();
+    for path in [
+        &["system", "build.prop"][..],
+        &["build.prop"],
+        &["etc", "build.prop"],
+        &["system", "etc", "build.prop"],
+        &["default.prop"],
+    ] {
+        let parts: Vec<_> = path.iter().map(|part| part.as_bytes()).collect();
+        if let Some((inode, REG, size)) = lookup(&*image, &parts)? {
+            ensure!(size <= 1024 * 1024, "Android property file exceeds 1 MiB");
+            let mut bytes = vec![0; size as usize];
+            image.read(inode, 0, &mut bytes)?;
+            properties.push(bytes);
+        }
+    }
+    Ok(properties)
+}
+
+fn lookup(image: &dyn Image, parts: &[&[u8]]) -> Result<Option<(u64, u16, u64)>> {
+    let mut inode = image.root();
+    let (mut kind, mut size) = image.kind_size(inode)?;
+    for name in parts {
+        if kind != DIR {
+            return Ok(None);
+        }
+        let Some(next) = image
+            .children(inode)?
+            .into_iter()
+            .find_map(|(entry, inode)| (entry == *name).then_some(inode))
+        else {
+            return Ok(None);
+        };
+        inode = next;
+        (kind, size) = image.kind_size(inode)?;
+    }
+    Ok(Some((inode, kind, size)))
 }
 
 fn list(
@@ -422,79 +497,6 @@ fn decode_path(path: &str) -> Result<Vec<u8>> {
         output.push(byte);
     }
     Ok(output)
-}
-
-fn read_header(input: &mut (impl Read + Seek)) -> io::Result<Vec<u8>> {
-    let mut header = Vec::new();
-    input.take(16 * 1024).read_to_end(&mut header)?;
-    input.rewind()?;
-    Ok(header)
-}
-
-pub(crate) trait ReadAt: Send + Sync {
-    fn size(&self) -> u64;
-    fn read_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()>;
-}
-
-#[derive(Clone)]
-pub(crate) struct Device(Arc<dyn ReadAt>);
-
-impl Device {
-    pub(crate) fn new(source: impl ReadAt + 'static) -> Self {
-        Self(Arc::new(source))
-    }
-
-    pub(crate) fn reader(input: impl Read + Seek + Send + 'static, size: u64) -> Self {
-        Self::new(SeekDevice {
-            input: Mutex::new(input),
-            size,
-        })
-    }
-
-    pub(crate) fn size(&self) -> u64 {
-        self.0.size()
-    }
-
-    pub(crate) fn read_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
-        if offset > self.size() || output.len() as u64 > self.size() - offset {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        if output.is_empty() {
-            return Ok(());
-        }
-        self.0.read_at(offset, output)
-    }
-}
-
-struct SeekDevice<R> {
-    input: Mutex<R>,
-    size: u64,
-}
-
-impl<R: Read + Seek + Send> ReadAt for SeekDevice<R> {
-    fn size(&self) -> u64 {
-        self.size
-    }
-
-    fn read_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
-        let mut input = self
-            .input
-            .lock()
-            .map_err(|_| io::Error::other("image reader lock poisoned"))?;
-        input.seek(SeekFrom::Start(offset))?;
-        input.read_exact(output)
-    }
-}
-
-#[cfg(feature = "payload")]
-impl ReadAt for unpayload::PartitionImage {
-    fn size(&self) -> u64 {
-        unpayload::ReadAt::size(self)
-    }
-
-    fn read_at(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
-        unpayload::ReadAt::read_exact_at(self, output, offset)
-    }
 }
 
 #[cfg(feature = "erofs")]

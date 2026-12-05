@@ -190,6 +190,10 @@ pub fn run(command: Command) -> Result<()> {
 
 pub fn extract(input: &Path, options: &ExtractOptions) -> Result<()> {
     let payload = open(input)?;
+    extract_opened(&payload, options)
+}
+
+pub(crate) fn extract_opened(payload: &Payload, options: &ExtractOptions) -> Result<()> {
     let reporter = progress::reporter();
     let progress = progress::count("Extracting OTA partitions", Unit::Items("partitions"), None);
     files::directory(&options.output_dir, |_| {
@@ -311,13 +315,19 @@ impl PartitionProgress {
 }
 
 pub(crate) fn open(input: &Path) -> Result<Payload> {
-    progress::stage(format_args!("Opening Android OTA payload {input:?}"));
+    #[cfg(feature = "http")]
+    if let Some(url) = crate::http::url(input) {
+        return Payload::from_reader(Arc::new(crate::http::Remote::open(url)?))
+            .context("open remote Android OTA");
+    }
+    #[cfg(not(feature = "http"))]
     if let Some(url) = input
         .to_str()
         .filter(|part| part.starts_with("http://") || part.starts_with("https://"))
     {
         return Payload::open_url(url).context("open remote Android OTA");
     }
+    progress::stage(format_args!("Opening Android OTA payload {input:?}"));
     let reader = LocalFile::from_file(files::open(input)?)?;
     Payload::from_reader(Arc::new(reader)).context("open local Android OTA")
 }

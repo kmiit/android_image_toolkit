@@ -32,6 +32,7 @@ pub mod dump;
     feature = "sparse",
     feature = "erofs",
     feature = "ext4",
+    feature = "meta",
     feature = "payload",
     feature = "sdat",
     feature = "super"
@@ -40,8 +41,27 @@ mod files;
 #[cfg(any(feature = "erofs", feature = "ext4", feature = "ramdisk"))]
 /// Unpack and pack Android ramdisks and filesystem images.
 pub mod fs;
+#[cfg(all(
+    feature = "http",
+    any(
+        feature = "dump",
+        feature = "erofs",
+        feature = "ext4",
+        feature = "meta",
+        feature = "payload",
+        feature = "super"
+    )
+))]
+mod http;
 #[cfg(any(feature = "avb", feature = "boot", feature = "dtb"))]
 mod image;
+#[cfg(any(feature = "erofs", feature = "ext4", feature = "meta"))]
+mod input;
+#[cfg(feature = "meta")]
+/// Read ROM build information from OTA packages and images.
+pub mod meta;
+#[cfg(any(feature = "payload-pack", feature = "meta"))]
+mod ota_metadata;
 #[cfg(feature = "payload")]
 /// Extract and build Android OTA payloads.
 pub mod payload;

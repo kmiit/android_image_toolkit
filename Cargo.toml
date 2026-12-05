@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 description = "A feature-selectable Android image toolkit for the CLI and Rust applications"
 
 [features]
-default = ["boot", "ramdisk", "sparse", "avb", "payload-sign", "erofs", "ext4", "dtb", "super", "sdat", "dump", "archive-7z"]
+default = ["boot", "ramdisk", "sparse", "avb", "payload-sign", "erofs", "ext4", "dtb", "super", "sdat", "dump", "archive-7z", "http", "meta"]
 archive-7z = ["dump", "dep:sevenz-rust2"]
 avb = ["dep:getrandom", "dep:rsa", "dep:sha1", "dep:sha2", "dep:tempfile"]
 boot = ["dep:abootimg-oxide", "dep:sha1", "dep:tempfile"]
@@ -18,6 +18,8 @@ dtb = ["dep:cc", "dep:dtoolkit", "dep:flate2", "dep:lz4_flex", "dep:tempfile"]
 dump = ["compression", "dep:md-5", "dep:rayon", "dep:sha2", "dep:tar", "dep:zip", "zip/deflate-flate2"]
 erofs = ["dep:crc32c", "dep:pcre2", "dep:rayon", "dep:rust-fs-erofs", "dep:rust-fs-core", "dep:serde", "dep:serde_json", "dep:tempfile"]
 ext4 = ["dep:pcre2", "dep:rust-fs-ext4", "dep:serde", "dep:serde_json", "dep:tempfile"]
+http = ["dep:ureq", "dep:tempfile"]
+meta = ["dep:prost", "dep:serde_json", "dep:zip", "zip/deflate-flate2-zlib-rs"]
 payload = ["dep:unpayload"]
 payload-pack = ["payload", "dep:base64", "dep:lzma-rust2", "dep:prost", "dep:sha2", "dep:tempfile", "dep:zip"]
 payload-sign = ["payload-pack", "dep:cms", "dep:rsa", "dep:sha1", "dep:x509-cert"]
@@ -58,6 +60,7 @@ sha2 = { version = "0.11", optional = true }
 tar = { version = "0.4", default-features = false, optional = true }
 tempfile = { version = "3", optional = true }
 unpayload = { version = "0.1.2", default-features = false, features = ["http"], optional = true }
+ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
 x509-cert = { version = "0.3", optional = true }
 zerocopy = { version = "0.8", optional = true }
 zip = { version = "9.9", default-features = false, optional = true }

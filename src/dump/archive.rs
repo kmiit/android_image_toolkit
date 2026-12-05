@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -63,21 +63,29 @@ fn has_stem_extension(path: &Path, extension: &str) -> bool {
 }
 
 pub(super) fn unpack(input: &Path, output: &Path, format: Format) -> Result<()> {
+    let file = files::open(input)?;
+    let size = file.metadata()?.len();
+    unpack_reader(BufReader::new(file), size, input, output, format)
+}
+
+pub(super) fn unpack_reader(
+    reader: impl BufRead + Seek,
+    size: u64,
+    input: &Path,
+    output: &Path,
+    format: Format,
+) -> Result<()> {
     progress::stage(format_args!("Opening archive {input:?}"));
     files::directory(output, |output| match format {
-        Format::Zip => zip(input, output),
-        Format::Tar => tar(BufReader::new(files::open(input)?), output),
-        Format::TarMd5 => tar_md5(input, output),
-        Format::Tgz => tar_compressed(
-            MultiGzDecoder::new(BufReader::new(files::open(input)?)),
-            output,
-        ),
-        Format::TarZstd => tar_compressed(
-            zstd::stream::read::Decoder::with_buffer(BufReader::new(files::open(input)?))?,
-            output,
-        ),
+        Format::Zip => zip(reader, input, output),
+        Format::Tar => tar(reader, output),
+        Format::TarMd5 => tar_md5(reader, size, output),
+        Format::Tgz => tar_compressed(MultiGzDecoder::new(reader), output),
+        Format::TarZstd => {
+            tar_compressed(zstd::stream::read::Decoder::with_buffer(reader)?, output)
+        }
         #[cfg(feature = "archive-7z")]
-        Format::SevenZip => seven_zip(input, output),
+        Format::SevenZip => seven_zip(reader, input, output),
     })
 }
 
@@ -89,9 +97,7 @@ fn tar_compressed(mut input: impl Read, output: &Path) -> Result<()> {
     Ok(())
 }
 
-fn tar_md5(input: &Path, output: &Path) -> Result<()> {
-    let mut input = BufReader::new(files::open(input)?);
-    let len = input.get_ref().metadata()?.len();
+fn tar_md5(mut input: impl BufRead + Seek, len: u64, output: &Path) -> Result<()> {
     let mut tail = vec![0; len.min(64 * 1024) as usize];
     let tail_at = len - tail.len() as u64;
     input.seek(SeekFrom::Start(tail_at))?;
@@ -165,8 +171,8 @@ impl<R: Read> Read for Md5Reader<R> {
     }
 }
 
-fn zip(input: &Path, output: &Path) -> Result<()> {
-    let mut archive = zip::ZipArchive::new(BufReader::new(files::open(input)?))?;
+fn zip(reader: impl Read + Seek, input: &Path, output: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(reader)?;
     let total = archive
         .decompressed_size()
         .and_then(|size| u64::try_from(size).ok());
@@ -192,10 +198,10 @@ fn zip(input: &Path, output: &Path) -> Result<()> {
 }
 
 #[cfg(feature = "archive-7z")]
-fn seven_zip(input: &Path, output: &Path) -> Result<()> {
+fn seven_zip(reader: impl Read + Seek, input: &Path, output: &Path) -> Result<()> {
     use sevenz_rust2::{ArchiveEntry, ArchiveReader, Error, Password};
 
-    let mut archive = ArchiveReader::new(BufReader::new(files::open(input)?), Password::empty())?;
+    let mut archive = ArchiveReader::new(reader, Password::empty())?;
     let total = archive
         .archive()
         .files

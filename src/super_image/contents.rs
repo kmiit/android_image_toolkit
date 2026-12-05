@@ -1,10 +1,10 @@
-use std::io::{self, Read, Seek};
+use std::io;
 
 use anyhow::{Context, Result, ensure};
 use liblp::{LP_METADATA_GEOMETRY_MAGIC, LP_TARGET_TYPE_LINEAR, LP_TARGET_TYPE_ZERO, LpMetadata};
 
 use crate::{
-    fs::contents::{Device, ReadAt},
+    input::{Device, ReadAt},
     progress,
 };
 
@@ -32,20 +32,17 @@ pub(crate) struct Super {
 }
 
 impl Super {
-    pub(crate) fn open(
-        mut input: impl Read + Seek + Send + 'static,
-        size: u64,
-        slot: u32,
-    ) -> Result<Self> {
+    pub(crate) fn open(device: Device, slot: u32) -> Result<Self> {
+        let mut input = device.cursor();
         progress::stage("Reading super image metadata");
         ensure!(
             !metadata_only(&mut input)?,
             "metadata-only super image has no partition data"
         );
-        let metadata = full_metadata(&mut input, slot, size)?;
+        let metadata = full_metadata(&mut input, slot, device.size())?;
         Ok(Self {
             metadata,
-            input: Device::reader(input, size),
+            input: device,
         })
     }
 

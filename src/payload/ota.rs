@@ -11,6 +11,8 @@ use prost::Message;
 use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+use crate::ota_metadata::{DeviceState, OtaMetadata};
+
 const PAYLOAD: &str = "payload.bin";
 const PROPERTIES: &str = "payload_properties.txt";
 const METADATA: &str = "META-INF/com/android/metadata";
@@ -215,41 +217,4 @@ impl<W: Write> Write for PayloadHash<W> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.writer.flush()
     }
-}
-
-// AOSP build/make/tools/releasetools/ota_metadata.proto.
-#[derive(Message)]
-struct DeviceState {
-    #[prost(string, repeated, tag = "1")]
-    device: Vec<String>,
-    #[prost(string, repeated, tag = "2")]
-    build: Vec<String>,
-    #[prost(string, tag = "3")]
-    incremental: String,
-    #[prost(int64, tag = "4")]
-    timestamp: i64,
-    #[prost(string, tag = "5")]
-    sdk: String,
-    #[prost(string, tag = "6")]
-    security_patch_level: String,
-}
-
-#[derive(Message)]
-struct OtaMetadata {
-    #[prost(int32, tag = "1")]
-    ota_type: i32,
-    #[prost(bool, tag = "2")]
-    wipe: bool,
-    #[prost(bool, tag = "3")]
-    downgrade: bool,
-    #[prost(btree_map = "string, string", tag = "4")]
-    property_files: BTreeMap<String, String>,
-    #[prost(message, optional, tag = "5")]
-    precondition: Option<DeviceState>,
-    #[prost(message, optional, tag = "6")]
-    postcondition: Option<DeviceState>,
-    #[prost(bool, tag = "7")]
-    retrofit: bool,
-    #[prost(bool, tag = "9")]
-    spl_downgrade: bool,
 }

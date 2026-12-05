@@ -57,6 +57,7 @@ dependencies = [
  "tar",
  "tempfile",
  "unpayload",
+ "ureq",
  "windows-sys 0.101.0",
  "x509-cert",
  "zerocopy",

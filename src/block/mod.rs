@@ -32,17 +32,14 @@ pub fn require_complete_sparse(path: &std::path::Path) -> anyhow::Result<()> {
 use {
     anyhow::{Result, ensure},
     lp_sparse::{CHUNK_HEADER_SIZE, SparseChunk, SparseReader, read_sparse_header},
-    std::{fs::File, io::BufReader},
+    std::io::{Read, Seek},
 };
 
 #[cfg(any(
     feature = "super",
     all(feature = "sparse", any(feature = "erofs", feature = "ext4"))
 ))]
-pub fn open_sparse(
-    mut input: BufReader<File>,
-    file_size: u64,
-) -> Result<SparseReader<BufReader<File>>> {
+pub fn open_sparse<R: Read + Seek>(mut input: R, file_size: u64) -> Result<SparseReader<R>> {
     let header = read_sparse_header(&mut input)?;
     ensure!(
         u64::from(header.total_chunks.get()) <= file_size / CHUNK_HEADER_SIZE as u64,

@@ -76,6 +76,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `sdat` | `sdat` | 在 raw 镜像与全量块级 OTA 的 transfer list 和 new.dat 之间转换 |
 | `ext4`、`erofs` | `ext4`、`erofs` | 解包和打包 raw 文件系统镜像，支持 Android 文件元数据 |
 | `ext4` 或 `erofs` | `list`、`extract-file` | 查看已启用的文件系统，并按路径提取普通文件 |
+| `http` | `dump`、`unpack`、`list`、`extract-file`、`payload extract`、`super extract`、`meta` | 支持 HTTP(S) 输入 |
+| `meta` | `meta` | 以 JSON 输出 ROM 版本、构建日期、安全补丁和可识别的内核版本 |
 
 ## 常用操作
 
@@ -118,6 +120,20 @@ ait extract-file super.img /etc/build.prop ./build.prop --partition system_a
 
 支持 raw 或 Android sparse 的 ext4 和 EROFS，以及 OTA payload、OTA ZIP 和单块设备 super 里的这些文件系统。payload 按需重建所读的数据块。增量包可加 `--source-dir`，super 可加 `--slot`。需要校验整个 payload 分区时使用 `payload extract`。
 
+### 远程固件和 ROM 元信息
+
+```sh
+ait dump 'https://example.com/ota.zip' dump-out
+ait list 'https://example.com/super.img' --partition system_a
+ait extract-file 'https://example.com/ota.zip' vendor:/etc/vintf/manifest.xml ./manifest.xml
+ait meta 'https://example.com/ota.zip' --kernel
+ait meta system.img
+```
+
+启用 `http` 后，`list`、`extract-file` 和 `meta` 可通过 HTTP Range 按需读取远程镜像。服务端忽略 Range 时，AIT 会下载到临时文件再读取。`dump` 和 `unpack` 可直接读取远程归档，`super extract` 和需要本地路径的 dump 格式会先下载。压缩 ZIP 内的 payload 会先解压到临时文件，ZIP 内存储的 payload 可直接按偏移读取。
+
+`meta` 从 OTA ZIP 元数据、payload 清单和 ext4/EROFS 的 Android 属性文件读取已有字段。构建时间戳会同时输出为 UTC 日期，payload 的最大时间戳单列。加 `--kernel` 可扫描 payload 的 boot 分区，单独传入 boot 镜像时会自动扫描。
+
 ### 提取指定分区
 
 ```sh
@@ -125,7 +141,7 @@ ait payload extract incremental.zip partitions --partition boot,system --source-
 ait super extract super.img logical --slot 0 --partition system_a,vendor_a
 ```
 
-增量 payload 需要同名的旧版分区镜像，远程 payload 需要服务器支持 HTTP Range。`dump`、`payload extract`、`super extract` 和 `erofs unpack` 默认按可用 CPU 数量并行处理，可用 `--threads N` 限制并发。
+增量 payload 需要同名的旧版分区镜像。`dump`、`payload extract`、`super extract` 和 `erofs unpack` 默认按可用 CPU 数量并行处理，可用 `--threads N` 限制并发。
 
 `payload pack` 会为较小的压缩块使用 `REPLACE_XZ`。增量打包默认使用 minor version 3，目标设备支持 minor version 4 时可加 `--minor-version 4` 省略全零数据块。
 

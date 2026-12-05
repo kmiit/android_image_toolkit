@@ -119,6 +119,11 @@ pub fn unpack(
     partitions: &[String],
     threads: Option<NonZeroUsize>,
 ) -> Result<()> {
+    #[cfg(feature = "http")]
+    if let Some(url) = crate::http::url(image) {
+        return crate::http::Remote::open(url)?
+            .with_local(|path| unpack(path, directory, slot, partitions, threads));
+    }
     progress::stage(format_args!("Reading super image metadata from {image:?}"));
     crate::block::require_complete_sparse(image)?;
     let mut input = BufReader::new(files::open(image)?);

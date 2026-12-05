@@ -12,10 +12,12 @@ use abootimg_oxide::{
 use anyhow::{Context, Result, ensure};
 use sha1::{Digest, Sha1};
 
+#[cfg(feature = "avb")]
+use crate::image::copy_at;
 use crate::{
     avb::Footer,
     files,
-    image::{as_u32, check_range, copy_at, copy_exact, le32, put_le32},
+    image::{as_u32, check_range, copy_exact, le32, put_le32},
     progress::{self, Unit},
 };
 
@@ -157,7 +159,7 @@ impl Section {
 }
 
 impl Header {
-    fn read(input: &mut File) -> Result<Self> {
+    fn read(input: &mut (impl Read + Seek)) -> Result<Self> {
         input.rewind()?;
         let model = EitherHeader::read(input).context("read Android boot image header")?;
         let page_size = match &model {
@@ -310,6 +312,37 @@ struct LocatedSection {
 struct VendorTable {
     count: u64,
     entry_size: u64,
+}
+
+#[cfg(feature = "meta")]
+pub(crate) struct Metadata {
+    pub(crate) android_version: Option<String>,
+    pub(crate) patch_level: Option<String>,
+    pub(crate) kernel: Option<(u64, u64)>,
+}
+
+#[cfg(feature = "meta")]
+pub(crate) fn metadata(input: &mut (impl Read + Seek), size: u64) -> Result<Metadata> {
+    let mut header = Header::read(input)?;
+    let (sections, _) = header.layout(size)?;
+    let (android_version, patch_level) = match &header.model {
+        Standard(model) => {
+            let os = model.osversionpatch();
+            (
+                (os.version().0 != 0).then(|| os.version().to_string()),
+                (os.patch().0 != 0).then(|| os.patch().to_string()),
+            )
+        }
+        Vendor(_) => (None, None),
+    };
+    Ok(Metadata {
+        android_version,
+        patch_level,
+        kernel: sections
+            .iter()
+            .find(|section| section.section == Section::Kernel && section.size != 0)
+            .map(|section| (section.offset, section.size)),
+    })
 }
 
 fn align(value: u64, page: u32) -> u64 {

@@ -20,7 +20,7 @@ const MAX_LAYERS: usize = 24;
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Local firmware archive, image, or directory
+    /// Firmware archive, image, directory, or HTTP(S) URL
     pub input: PathBuf,
     /// New directory to write extracted files and workspaces
     pub directory: PathBuf,
@@ -49,6 +49,16 @@ pub struct UnpackArgs {
 
 /// Extract a supported firmware archive into a new directory.
 pub fn unpack_archive(input: &Path, output: &Path) -> Result<()> {
+    #[cfg(feature = "http")]
+    if let Some(url) = crate::http::url(input) {
+        let remote = crate::http::Remote::open(url)?;
+        let name = remote.name().to_owned();
+        let size = remote.size();
+        let mut reader = BufReader::new(remote);
+        let format = archive::detect(&name, reader.fill_buf()?)
+            .context("unrecognized firmware archive format")?;
+        return archive::unpack_reader(reader, size, &name, output, format);
+    }
     let mut reader = BufReader::new(files::open(input)?);
     let format = archive::detect(input, reader.fill_buf()?)
         .context("unrecognized firmware archive format")?;
@@ -131,9 +141,49 @@ impl Args {
 
     /// Extract the firmware into a new directory and write its file manifests.
     pub fn run(&self) -> Result<()> {
-        progress::stage(format_args!("Identifying firmware {:?}", self.input));
-        if self.input.metadata()?.is_dir() {
-            let source = self.input.canonicalize()?;
+        #[cfg(feature = "http")]
+        if let Some(url) = crate::http::url(&self.input) {
+            return self.run_remote(url);
+        }
+        self.run_local(&self.input)
+    }
+
+    #[cfg(feature = "http")]
+    fn run_remote(&self, url: &str) -> Result<()> {
+        let remote = crate::http::Remote::open(url)?;
+        let name = remote.name().to_owned();
+        let size = remote.size();
+        let mut reader = BufReader::new(remote);
+        let bytes = reader.fill_buf()?;
+        if let Some(format) = archive::detect(&name, bytes) {
+            archive::unpack_reader(reader, size, &name, &self.directory, format)?;
+        } else {
+            #[cfg(feature = "payload")]
+            if bytes.starts_with(b"CrAU") {
+                let payload =
+                    unpayload::Payload::from_reader(std::sync::Arc::new(reader.into_inner()))
+                        .context("open remote Android OTA payload")?;
+                crate::payload::extract_opened(&payload, &self.payload_options(&self.directory))?;
+                return self.finish_remote_dump();
+            }
+            return reader.into_inner().with_local(|path| self.run_local(path));
+        }
+        self.finish_remote_dump()
+    }
+
+    #[cfg(feature = "http")]
+    fn finish_remote_dump(&self) -> Result<()> {
+        files::cleanup_directory_on_error(
+            &self.directory,
+            self.scan(&self.directory, 1, false)
+                .and_then(|()| manifest::write(&self.directory, self.threads, None)),
+        )
+    }
+
+    fn run_local(&self, input: &Path) -> Result<()> {
+        progress::stage(format_args!("Identifying firmware {input:?}"));
+        if input.metadata()?.is_dir() {
+            let source = input.canonicalize()?;
             let parent = self
                 .directory
                 .parent()
@@ -150,12 +200,12 @@ impl Args {
             })?;
         } else {
             #[cfg(any(feature = "sparse", feature = "super"))]
-            crate::block::require_complete_sparse(&self.input)?;
-            let kind = identify(&self.input, true)?
-                .with_context(|| format!("unsupported firmware input {}", self.input.display()))?;
+            crate::block::require_complete_sparse(input)?;
+            let kind = identify(input, true)?
+                .with_context(|| format!("unsupported firmware input {}", input.display()))?;
             #[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
             let flat = kind.is_flat_workspace();
-            self.expand(&self.input, &self.directory, kind, 0)?;
+            self.expand(input, &self.directory, kind, 0)?;
             #[cfg(any(feature = "ext4", feature = "erofs", feature = "ramdisk"))]
             if flat {
                 let result = (|| {
@@ -169,6 +219,16 @@ impl Args {
             &self.directory,
             manifest::write(&self.directory, self.threads, None),
         )
+    }
+
+    #[cfg(feature = "payload")]
+    fn payload_options(&self, directory: &Path) -> unpayload::ExtractOptions {
+        unpayload::ExtractOptions {
+            output_dir: directory.to_owned(),
+            source_dir: self.source_dir.clone(),
+            threads: self.threads,
+            ..Default::default()
+        }
     }
 
     fn expand(&self, input: &Path, output: &Path, kind: Kind, layer: usize) -> Result<()> {
@@ -206,15 +266,7 @@ impl Args {
                 crate::sparse::to_raw(input, &out.join(raw))
             })?,
             #[cfg(feature = "payload")]
-            Kind::Payload => crate::payload::extract(
-                input,
-                &unpayload::ExtractOptions {
-                    output_dir: output.to_owned(),
-                    source_dir: self.source_dir.clone(),
-                    threads: self.threads,
-                    ..Default::default()
-                },
-            )?,
+            Kind::Payload => crate::payload::extract(input, &self.payload_options(output))?,
             #[cfg(feature = "super")]
             Kind::Super => crate::super_image::unpack(input, output, self.slot, &[], self.threads)?,
             #[cfg(feature = "sdat")]
